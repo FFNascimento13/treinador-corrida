@@ -186,6 +186,7 @@ summary.small{cursor:pointer;color:var(--muted)}
 @media (prefers-reduced-motion:no-preference){ button,.chev .ic{transition:background-color .15s,transform .15s} }
 body.out{padding-bottom:24px} body.out nav.tabs,body.out #btn-perfil{display:none}
 button:disabled{opacity:.55;cursor:default}
+#btn-perfil{position:relative} #btn-perfil.dot::after{content:"";position:absolute;top:2px;right:2px;width:12px;height:12px;border-radius:50%;background:var(--qual);border:2px solid var(--bg)}
 </style>
 </head>
 <body>
@@ -1172,6 +1173,7 @@ const Store = {
         if (allowed !== was || !allowed) render();
         if (!allowed) { this.cloud = false; return; }
         const b = Supa.backend(); this.main = b.main; this.acts = b.acts;
+        if (Acc.cur.admin) loadAdmin();
       } else {
         if (!window.claude || !window.claude.use) return;
         const [db, user] = await Promise.all([window.claude.use('db'), window.claude.use('user')]);
@@ -1295,6 +1297,8 @@ function vInicio() {
   const t = today(), n = C.nextSession(S.plan, t), acts = sortActs(), ws = C.mondayOf(t), we = C.addDays(ws, 7);
   const wkActs = acts.filter(a => a.date >= ws && a.date < we), wkSess = C.allSessions(S.plan).filter(s => s.date >= ws && s.date < we);
   let h = '<div class="stack tight"><span class="eyebrow">' + C.fmtDate(t) + '</span><h1>' + (n && n.date === t ? 'Hoje tem treino' : n ? 'Próximo treino ' + (C.daysBetween(t, n.date) === 1 ? 'amanhã' : C.DOW_LONG[C.weekdayIdx(n.date)]) : 'Sem treino pendente') + '</h1></div>' + weekStrip();
+  const pend = pending();
+  if (pend.length) h += '<div class="note warn"><strong>' + pend.length + (pend.length > 1 ? ' pessoas pediram acesso' : ' pessoa pediu acesso') + '</strong>' + esc(pend.slice(0, 3).map(x => x.email).join(', ')) + (pend.length > 3 ? ' e mais ' + (pend.length - 3) : '') + '<div class="row"><button type="button" data-go="perfil">Ver e liberar</button></div></div>';
   if (S.plan && S.plan.paused) h += '<div class="note warn"><strong>Plano pausado</strong>Retome quando estiver pronto. A volta começa com uma semana leve.<div class="row"><button type="button" data-act="resume">Retomar plano</button></div></div>';
   else if (C.planEnded(S.plan, t)) { const rv = C.blockReview(S, t); h += '<div class="note good"><strong>Bloco de 4 semanas concluído</strong>' + esc(rv.why) + '<div class="row"><button type="button" class="primary" data-act="new-block">Gerar próximo bloco</button></div></div>'; }
   else if (n) h += sessHtml(n, true);
@@ -1403,7 +1407,7 @@ function vPerfil() {
     '<div class="row"><button type="button" data-act="export">Baixar backup</button><button type="button" data-act="export-copy">Copiar backup</button><label class="btn" for="bk-file" style="flex-direction:row">Restaurar backup</label><input type="file" id="bk-file" hidden></div>' +
     '<textarea id="bk-text" readonly hidden aria-label="Backup em texto"></textarea>' +
     '<div class="row"><button type="button" class="danger" data-act="wipe">Apagar todos os meus dados</button></div></section>';
-  return h + DISCLAIMER + '<p class="small muted">Versão 15</p>';
+  return h + DISCLAIMER + '<p class="small muted">Versão 16</p>';
 }
 
 /* ---------- Registrar ---------- */
@@ -1605,8 +1609,10 @@ function vAdmin() {
 async function loadAdmin() {
   if (!Supa.cfg || !Acc.cur || !Acc.cur.admin) return;
   try { ui.adm = await Acc.list(); ui.admErr = null; } catch (x) { ui.admErr = x.message; }
-  if (ui.view === 'perfil' && !ui.wizard) render();
+  if ((ui.view === 'perfil' && !ui.wizard) || ui.view === 'inicio') render(); else badge();
 }
+const pending = () => (Acc.cur && Acc.cur.admin && ui.adm ? ui.adm.filter(x => !x.admin && !x.liberado) : []);
+function badge() { const b = $('#btn-perfil'); if (b) b.classList.toggle('dot', pending().length > 0); }
 function loginMsg(t, cls) { const m = $('#login-msg'); if (!m) return; m.className = 'note ' + (cls || ''); m.textContent = t; m.hidden = false; }
 function loginFields() {
   const email = $('#lg-email').value.trim().toLowerCase(), pw = $('#lg-pw').value; ui.email = email;
@@ -1626,7 +1632,7 @@ function render() {
   $('#view').innerHTML = f();
   $$('nav.tabs button').forEach(b => { if (b.dataset.go === (ui.view === 'treino' ? 'evolucao' : ui.view)) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   if (ui.view === 'registrar') { updPace(); togglePain(); }
-  status();
+  badge(); status();
 }
 function updPace() { const o = $('#f-pace'); if (!o) return; const p = C.paceOf(C.parseDur($('#f-dur').value), C.parseNum($('#f-dist').value)); o.textContent = isFinite(p) ? C.fmtPace(p) + ' min/km (' + C.fmt1(3600 / p) + ' km/h)' : '–'; }
 function togglePain() { const b = $('#f-painbox'); if (b) b.hidden = $('#f-pain').value !== 'sim'; }
@@ -1796,7 +1802,7 @@ Supa.load(); if (Supa.cfg && Supa.ses) Acc.load();
   Store.init();
 })();
 // ao voltar para o app ou recuperar a conexão, busca o que mudou em outros aparelhos (sem atrapalhar um formulário aberto)
-function resync() { if (!Supa.cfg || !Supa.ses || document.hidden) return; if (!Store.cloud) return void Store.init(); if (ui.wizard || ui.view === 'registrar' || Date.now() - (Store.synced || 0) < 30000) return; Store.q = Store.q.then(() => Store.sync()).then(() => { Store.err = false; status(); }, () => { Store.err = true; status(); }); }
+function resync() { if (!Supa.cfg || !Supa.ses || document.hidden) return; if (Acc.cur && Acc.cur.admin && !ui.wizard && ui.view !== 'registrar') loadAdmin(); if (!Store.cloud) return void Store.init(); if (ui.wizard || ui.view === 'registrar' || Date.now() - (Store.synced || 0) < 30000) return; Store.q = Store.q.then(() => Store.sync()).then(() => { Store.err = false; status(); }, () => { Store.err = true; status(); }); }
 document.addEventListener('visibilitychange', resync); window.addEventListener('online', resync);
 window.__app = { get state() { return S; }, Store, Supa, go };
 })();

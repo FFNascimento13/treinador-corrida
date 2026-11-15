@@ -29,6 +29,8 @@ let pass = 0, fail = 0; const ok = (n, c, x) => { if (c) pass++; else { fail++; 
   await B.evaluate(async () => { await window.__app.Supa.rest('PATCH', 'tc_acesso?user_id=eq.' + window.__app.Supa.ses.uid, { liberado: true }); });
   ok('cliente não consegue se liberar', api.rows.tc_acesso.find(r => r.email === 'cliente@exemplo.com').liberado === false);
 
+  await A.click('nav [data-go=inicio]'); await A.reload(); await A.waitForTimeout(1500);
+  ok('início avisa do pedido de acesso', (await txt(A)).includes('1 pessoa pediu acesso') && (await txt(A)).includes('cliente@exemplo.com') && await A.evaluate(() => document.querySelector('#btn-perfil').classList.contains('dot')));
   await A.click('#btn-perfil'); await A.waitForTimeout(900);
   ok('painel lista a conta aguardando', (await txt(A)).includes('Administração de acessos') && (await txt(A)).includes('cliente@exemplo.com') && (await txt(A)).includes('1 aguardando'));
   await A.screenshot({ path: path.join(__dirname, 'tmp', 'admin.png'), fullPage: true });
