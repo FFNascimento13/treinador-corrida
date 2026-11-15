@@ -1363,10 +1363,10 @@ function vPerfil() {
   }
   h += '<section class="panel"><h2>Privacidade e dados</h2><p class="small">' + (Supa.cfg ? 'Seus dados ficam num banco de dados na nuvem (Supabase), protegidos pelo seu login, e uma cópia neste navegador. Cada conta só consegue ler e alterar os próprios dados.' : Store.cloud ? 'Seus dados ficam na área privada da sua conta, ligada a esta página, e uma cópia neste navegador. Ninguém mais tem acesso a eles.' : 'Seus dados ficam somente neste navegador. Limpar os dados do navegador apaga tudo, então faça backup de vez em quando.') +
     (Supa.cfg ? ' Nada é enviado a serviços de IA.' : ' Nada é enviado a terceiros nem a serviços de IA.') + ' Dos arquivos de treino guardo apenas os números do resumo e as parciais, não o trajeto.</p>' +
-    '<div class="row"><button type="button" data-act="export">Baixar backup</button><button type="button" data-act="export-copy">Copiar backup</button><label class="btn" for="bk-file" style="flex-direction:row">Restaurar backup</label><input type="file" id="bk-file" accept=".json,application/json" hidden></div>' +
+    '<div class="row"><button type="button" data-act="export">Baixar backup</button><button type="button" data-act="export-copy">Copiar backup</button><label class="btn" for="bk-file" style="flex-direction:row">Restaurar backup</label><input type="file" id="bk-file" hidden></div>' +
     '<textarea id="bk-text" readonly hidden aria-label="Backup em texto"></textarea>' +
     '<div class="row"><button type="button" class="danger" data-act="wipe">Apagar todos os meus dados</button></div></section>';
-  return h + DISCLAIMER + '<p class="small muted">Versão 13</p>';
+  return h + DISCLAIMER + '<p class="small muted">Versão 14</p>';
 }
 
 /* ---------- Registrar ---------- */
