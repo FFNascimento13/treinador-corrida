@@ -1075,6 +1075,29 @@ const Supa = {
   }
 };
 
+/* ---------- trava de acesso: a conta só usa o app depois de liberada pela administradora ---------- */
+// A regra de verdade está no banco (as tabelas recusam contas não liberadas); aqui é só a tela.
+const Acc = {
+  cur: null, err: null,
+  key() { return 'treinador-corrida-acesso:' + Supa.ses.uid; },
+  ok() { const a = this.cur; return !!a && (a.admin || (a.liberado && (!a.valido_ate || a.valido_ate >= today()))); },
+  load() { try { this.cur = JSON.parse(localStorage.getItem(this.key()) || 'null'); } catch (e) { this.cur = null; } },
+  async check() {
+    try {
+      const r = await Supa.rest('GET', 'tc_acesso?select=liberado,admin,valido_ate&user_id=eq.' + Supa.ses.uid, null, 'count=none');
+      this.cur = r && r[0] ? r[0] : { liberado: false, admin: false, valido_ate: null };
+    } catch (e) {
+      if (e.status === 404) this.cur = { liberado: true, admin: false, valido_ate: null }; // projeto sem a trava instalada
+      else { this.err = e.message; if (!this.cur) throw e; return this.ok(); }
+    }
+    this.err = null;
+    try { localStorage.setItem(this.key(), JSON.stringify(this.cur)); } catch (e) {}
+    return this.ok();
+  },
+  list() { return Supa.rest('GET', 'tc_acesso?select=user_id,email,liberado,admin,valido_ate,criado_em&order=criado_em.desc&limit=1000', null, 'count=none'); },
+  set(id, body) { return Supa.rest('PATCH', 'tc_acesso?user_id=eq.' + id, body); }
+};
+
 /* ---------- armazenamento: aparelho + conta (claude.ai ou Supabase) ---------- */
 const Store = {
   cloud: false, guest: !!window.__guest || !!Supa.cfg, main: null, acts: null, q: Promise.resolve(), timer: null, localOk: true, err: false,
@@ -1135,6 +1158,11 @@ const Store = {
     try {
       if (Supa.cfg) {
         if (!Supa.ses) return;
+        const was = Acc.cur ? Acc.ok() : null;
+        let allowed;
+        try { allowed = await Acc.check(); } catch (e) { render(); return; }
+        if (allowed !== was || !allowed) render();
+        if (!allowed) { this.cloud = false; return; }
         const b = Supa.backend(); this.main = b.main; this.acts = b.acts;
       } else {
         if (!window.claude || !window.claude.use) return;
@@ -1154,7 +1182,7 @@ const Store = {
 };
 function status() {
   const el = $('#sync'); if (!el) return;
-  el.textContent = Supa.cfg && !Supa.ses ? '' : Store.cloud ? (Store.err ? 'Falha ao salvar na conta. Seus dados estão neste aparelho.' : 'Salvo na sua conta')
+  el.textContent = document.body.classList.contains('out') ? '' : Store.cloud ? (Store.err ? 'Falha ao salvar na conta. Seus dados estão neste aparelho.' : 'Salvo na sua conta')
     : Supa.cfg ? 'Sem conexão. Salvo neste aparelho por enquanto.' : Store.localOk ? 'Salvo neste aparelho' : 'Sem armazenamento: os dados somem ao fechar';
 }
 function toast(t) { const el = $('#toast'); el.textContent = t; el.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => { el.hidden = true; }, 2600); }
@@ -1166,6 +1194,7 @@ function confirmBox(msg, yes, fn) {
 function go(v) {
   if (!VIEWS.includes(v)) v = 'inicio';
   ui.view = v;
+  if (v === 'perfil') loadAdmin();
   try { if (location.hash !== '#' + v) history.replaceState(null, '', '#' + v); } catch (e) {}
   render(); window.scrollTo(0, 0);
 }
@@ -1342,7 +1371,7 @@ function vPerfil() {
   if (ui.wizard) return wizardStep();
   const p = S.profile;
   let h = '<h1>Perfil</h1>';
-  if (Supa.cfg && Supa.ses) h += '<section class="panel"><h3>Conta</h3><div class="row" style="justify-content:space-between"><span style="overflow-wrap:anywhere;min-width:0">' + esc(Supa.ses.email || '') + '</span><button type="button" data-act="logout">Sair</button></div></section>';
+  if (Supa.cfg && Supa.ses) h += '<section class="panel"><h3>Conta</h3><div class="row" style="justify-content:space-between"><span style="overflow-wrap:anywhere;min-width:0">' + esc(Supa.ses.email || '') + '</span><button type="button" data-act="logout">Sair</button></div></section>' + (Acc.cur && Acc.cur.admin ? vAdmin() : '');
   if (!p) h += '<p class="note">Você ainda não fez a entrevista.</p><div class="row"><button type="button" class="primary" data-act="wizard">Começar a entrevista</button></div>';
   else {
     const z = C.zones(p), goal = { '5k': 'Melhorar os 5 km', '10k': 'Preparar 10 km', regularidade: 'Correr com regularidade', outro: 'Outro' }[p.goal] || '–';
@@ -1366,7 +1395,7 @@ function vPerfil() {
     '<div class="row"><button type="button" data-act="export">Baixar backup</button><button type="button" data-act="export-copy">Copiar backup</button><label class="btn" for="bk-file" style="flex-direction:row">Restaurar backup</label><input type="file" id="bk-file" hidden></div>' +
     '<textarea id="bk-text" readonly hidden aria-label="Backup em texto"></textarea>' +
     '<div class="row"><button type="button" class="danger" data-act="wipe">Apagar todos os meus dados</button></div></section>';
-  return h + DISCLAIMER + '<p class="small muted">Versão 14</p>';
+  return h + DISCLAIMER + '<p class="small muted">Versão 15</p>';
 }
 
 /* ---------- Registrar ---------- */
@@ -1546,6 +1575,30 @@ function vEntrar() {
     fld('lg-email', 'E-mail', inp('lg-email', ui.email || '', 'type="email" autocomplete="email" inputmode="email"')) + fld('lg-pw', 'Senha', inp('lg-pw', '', 'type="password" autocomplete="current-password"'), '(pelo menos 8 caracteres)') +
     '<p id="login-msg" class="note" hidden></p><div class="row"><button type="submit" class="primary">Entrar</button><button type="button" data-act="signup">Criar conta</button></div><div class="row"><button type="button" class="link" data-act="forgot">Esqueci minha senha</button></div></form>' + DISCLAIMER;
 }
+function vAcesso() {
+  const a = Acc.cur, mail = esc(Supa.ses.email || ''), foot = '<div class="row"><button type="button" class="primary" data-act="recheck">Verificar de novo</button><button type="button" data-act="logout">Sair</button></div>';
+  if (!a) return '<section class="hero"><span class="eyebrow" style="color:var(--board-muted)">Acesso</span><h1>Verificando seu acesso</h1><p>' + mail + '</p></section>' + (Acc.err ? '<div class="panel"><p class="note crit">' + esc(Acc.err) + '</p>' + foot + '</div>' : '');
+  const exp = a.liberado && a.valido_ate && a.valido_ate < today();
+  return '<section class="hero"><span class="eyebrow" style="color:var(--board-muted)">Acesso</span><h1>' + (exp ? 'Seu acesso venceu' : 'Aguardando liberação') + '</h1><p>' + (exp ? 'O período contratado terminou em ' + C.fmtDM(a.valido_ate) + '/' + a.valido_ate.slice(0, 4) + '.' : 'Sua conta foi criada, mas ainda não está liberada para usar o Treinador de Corrida.') + '</p></section>' +
+    '<div class="panel"><h2>' + (exp ? 'Para renovar' : 'Como liberar') + '</h2><p>Fale com quem te vendeu o acesso e informe o e-mail desta conta:</p><p class="num" style="font-size:20px;overflow-wrap:anywhere;user-select:all">' + mail + '</p><p class="small muted">Assim que a liberação for feita, toque em "Verificar de novo". Seus dados, se já existirem, continuam guardados.</p><p id="login-msg" class="note" hidden></p>' + foot + '</div>';
+}
+function vAdmin() {
+  const l = ui.adm;
+  let h = '<section class="panel"><h2>Administração de acessos</h2>';
+  if (!l) return h + '<p class="small muted">' + (ui.admErr ? esc(ui.admErr) : 'Carregando contas…') + '</p><div class="row"><button type="button" data-act="adm-refresh">Atualizar lista</button></div></section>';
+  const t = today(), stt = x => (x.admin ? ['ok', 'Administradora'] : !x.liberado ? ['att', 'Aguardando'] : x.valido_ate && x.valido_ate < t ? ['pulado', 'Vencido'] : ['ok', 'Liberado']);
+  h += '<p class="small muted">' + l.length + ' conta(s): ' + l.filter(x => !x.admin && !x.liberado).length + ' aguardando liberação. Só contas liberadas conseguem usar o app e guardar dados.</p>';
+  h += l.map(x => { const st = stt(x); return '<div class="stack tight" style="border-top:1px solid var(--line);padding-top:12px"><div class="row" style="justify-content:space-between"><strong style="overflow-wrap:anywhere;min-width:0">' + esc(x.email || '(sem e-mail)') + '</strong><span class="pill ' + st[0] + '">' + st[1] + '</span></div>' +
+    '<span class="small muted">Conta criada em ' + C.fmtDM(String(x.criado_em).slice(0, 10)) + '/' + String(x.criado_em).slice(0, 4) + '</span>' +
+    (x.admin ? '' : '<div class="row" style="align-items:flex-end">' + (x.liberado ? '<button type="button" class="danger" data-act="adm-off" data-id="' + x.user_id + '">Bloquear</button>' : '<button type="button" class="primary" data-act="adm-on" data-id="' + x.user_id + '">Liberar</button>') +
+      '<label for="vd-' + x.user_id + '" style="flex:1;min-width:150px"><span>Válido até <span class="hint">(vazio = sem prazo)</span></span><input type="date" id="vd-' + x.user_id + '" data-admdate="' + x.user_id + '" value="' + esc(x.valido_ate || '') + '"></label></div>') + '</div>'; }).join('');
+  return h + '<div class="row"><button type="button" data-act="adm-refresh">Atualizar lista</button></div></section>';
+}
+async function loadAdmin() {
+  if (!Supa.cfg || !Acc.cur || !Acc.cur.admin) return;
+  try { ui.adm = await Acc.list(); ui.admErr = null; } catch (x) { ui.admErr = x.message; }
+  if (ui.view === 'perfil' && !ui.wizard) render();
+}
 function loginMsg(t, cls) { const m = $('#login-msg'); if (!m) return; m.className = 'note ' + (cls || ''); m.textContent = t; m.hidden = false; }
 function loginFields() {
   const email = $('#lg-email').value.trim().toLowerCase(), pw = $('#lg-pw').value; ui.email = email;
@@ -1553,13 +1606,14 @@ function loginFields() {
   return { email, pw };
 }
 async function busy(fn) { const bs = $$('#view button'); bs.forEach(b => { b.disabled = true; }); try { await fn(); } catch (x) { loginMsg(x && x.message ? x.message : 'Erro inesperado.', 'crit'); } finally { $$('#view button').forEach(b => { b.disabled = false; }); } }
-async function enter() { ui.newpw = false; S = Store.loadLocal() || blank(); Store.cloud = false; Store.err = false; ui.view = 'inicio'; render(); window.scrollTo(0, 0); await Store.init(); }
+async function enter() { ui.newpw = false; ui.adm = null; Acc.cur = null; Acc.err = null; Acc.load(); S = Store.loadLocal() || blank(); Store.cloud = false; Store.err = false; ui.view = 'inicio'; render(); window.scrollTo(0, 0); await Store.init(); }
 
 /* ---------- render ---------- */
 function render() {
-  const out = !!Supa.cfg && (!Supa.ses || !!ui.newpw);
-  document.body.classList.toggle('out', out);
+  const out = !!Supa.cfg && (!Supa.ses || !!ui.newpw), gate = !out && !!Supa.cfg && !Acc.ok();
+  document.body.classList.toggle('out', out || gate);
   if (out) { $('#view').innerHTML = vEntrar(); return status(); }
+  if (gate) { $('#view').innerHTML = vAcesso(); return status(); }
   const f = { inicio: vInicio, plano: vPlano, registrar: vRegistrar, evolucao: vEvolucao, conversar: vConversar, perfil: vPerfil, treino: vTreino }[ui.view] || vInicio;
   $('#view').innerHTML = f();
   $$('nav.tabs button').forEach(b => { if (b.dataset.go === (ui.view === 'treino' ? 'evolucao' : ui.view)) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
@@ -1591,9 +1645,12 @@ async function onClick(e) {
     loginMsg('Enviamos um link de confirmação para ' + f.email + '. Abra o link e depois toque em Entrar. Se não chegar em alguns minutos, veja a caixa de spam.', 'good');
   });
   if (act === 'forgot') return busy(async () => { const f = loginFields(); if (!f) return; await Supa.recover(f.email); loginMsg('Se existir uma conta com ' + f.email + ', enviamos um link para criar uma nova senha.', 'good'); });
+  if (act === 'recheck') return busy(async () => { Acc.err = null; await Store.init(); if (Supa.ses && Acc.cur && !Acc.ok()) loginMsg('Ainda não liberado. Tente de novo depois que confirmarem a liberação.', 'warn'); });
+  if (act === 'adm-refresh') { ui.adm = null; ui.admErr = null; render(); return loadAdmin(); }
+  if (act === 'adm-on' || act === 'adm-off') { const on = act === 'adm-on'; try { await Acc.set(id, { liberado: on, liberado_em: on ? new Date().toISOString() : null }); toast(on ? 'Acesso liberado' : 'Acesso bloqueado'); } catch (x) { toast('Erro: ' + x.message); } return loadAdmin(); }
   if (act === 'logout') return confirmBox(Store.err ? 'Há alterações que ainda não foram enviadas para a nuvem e serão perdidas. Sair mesmo assim?' : 'Sair desta conta neste aparelho? Seus dados continuam guardados na nuvem.', 'Sair', () => {
-    try { localStorage.removeItem(Store.key()); } catch (x) {}
-    Supa.signOut(); S = blank(); Store.cloud = false; Store.err = false; ui.wizard = null; render(); window.scrollTo(0, 0);
+    try { localStorage.removeItem(Store.key()); localStorage.removeItem(Acc.key()); } catch (x) {}
+    Acc.cur = null; ui.adm = null; Supa.signOut(); S = blank(); Store.cloud = false; Store.err = false; ui.wizard = null; render(); window.scrollTo(0, 0);
   });
   if (act === 'wizard') return startWizard();
   if (act === 'wz-back') { wzCollect(); ui.step--; return render(); }
@@ -1677,6 +1734,7 @@ document.addEventListener('input', e => {
 document.addEventListener('change', async e => {
   const el = e.target;
   if (el.id === 'f-pain') return togglePain();
+  if (el.dataset.admdate) { try { await Acc.set(el.dataset.admdate, { valido_ate: el.value || null }); toast(el.value ? 'Validade salva' : 'Sem prazo de validade'); } catch (x) { toast('Erro: ' + x.message); } return loadAdmin(); }
   if (el.id === 'f-sess') { const s = sessById(el.value); if (s) $('#f-type').value = s.kind; return; }
   if (el.dataset.move && el.value) {
     const s = sessById(el.dataset.move), others = C.allSessions(S.plan).filter(x => x.id !== s.id && x.status === 'pendente' && x.kind !== 'leve');
@@ -1720,7 +1778,7 @@ window.addEventListener('scroll', () => { tip.hidden = true; }, { passive: true 
 window.addEventListener('hashchange', () => { const v = location.hash.slice(1); if (VIEWS.includes(v) && v !== ui.view && v !== 'treino') go(v); });
 
 /* ---------- início ---------- */
-Supa.load();
+Supa.load(); if (Supa.cfg && Supa.ses) Acc.load();
 (async () => {
   if (Supa.cfg) { try { if ((await Supa.fromHash()) === 'recovery') ui.newpw = true; } catch (x) {} }
   S = Store.loadLocal() || blank();
