@@ -13,7 +13,7 @@ let pass = 0, fail = 0; const ok = (n, c, x) => { if (c) pass++; else { fail++; 
   const dev = async () => { const c = await br.newContext({ viewport: { width: 390, height: 820 } }), p = await c.newPage(); p.on('pageerror', e => errs.push(e.message)); await p.goto(U); return p; };
   const idle = p => p.waitForTimeout(1300), st = p => p.evaluate(() => ({ n: window.__app.state.activities.length, plan: !!window.__app.state.plan, cloud: window.__app.Store.cloud, err: window.__app.Store.err }));
   const login = async (p, e, pw, btn) => { await p.fill('#lg-email', e); await p.fill('#lg-pw', pw); await p.click(btn || '#login button[type=submit]'); await p.waitForTimeout(500); };
-  const addRun = async (p, date, dur) => { await p.click('nav [data-go=registrar]'); await p.fill('#f-date', date); await p.fill('#f-dist', '5'); await p.fill('#f-dur', dur); await p.click('[data-act=reg-next]'); await p.click('#f button[type=submit]'); await idle(p); };
+  const addRun = async (p, date, dur) => { await p.click('nav [data-go=registrar]'); await p.fill('#f-date', date); await p.fill('#f-dist', '5'); await p.fill('#f-dur', dur); await p.check('#lk-x'); await p.click('[data-act=reg-next]'); await p.click('#f button[type=submit]'); await idle(p); };
 
   const A = await dev();
   ok('pede login e esconde as abas', await A.isVisible('#login') && !(await A.isVisible('nav.tabs')));

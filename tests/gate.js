@@ -61,7 +61,7 @@ let pass = 0, fail = 0; const ok = (n, c, x) => { if (c) pass++; else { fail++; 
   await A.click('[data-act=adm-on]'); await A.waitForTimeout(800); await B.click('[data-act=recheck]'); await B.waitForTimeout(1300);
   await A.click('[data-act=adm-off]'); await A.waitForTimeout(800);
   await B.click('nav [data-go=registrar]'); await B.fill('#f-date', '2026-12-10'); await B.fill('#f-dist', '5'); await B.fill('#f-dur', '33:00');
-  await B.click('[data-act=reg-next]'); await B.click('#f button[type=submit]'); await B.waitForTimeout(1800);
+  await B.check('#lk-x'); await B.click('[data-act=reg-next]'); await B.click('#f button[type=submit]'); await B.waitForTimeout(1800);
   ok('bloqueio vale na primeira gravação recusada', (await txt(B)).includes('Aguardando liberação') && api.rows.tc_treinos.length === 0);
   const notAdmin = await B.evaluate(async () => { try { await window.__app.Supa.rest('PATCH', 'tc_acesso?user_id=eq.' + window.__app.Supa.ses.uid, { liberado: true }, 'return=representation').then(r => { if (!r.length) throw new Error('vazio'); }); return 'alterou'; } catch (e) { return 'recusado'; } });
   ok('cliente continua sem conseguir se liberar', notAdmin === 'recusado' && !api.rows.tc_acesso.find(r => r.email === 'cliente@exemplo.com').liberado);

@@ -6,7 +6,7 @@ const $ = s => document.querySelector(s), $$ = s => Array.from(document.querySel
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const KEY = 'treinador-corrida-v1';
 const today = () => C.ymd(new Date());
-const blank = () => ({ v: 1, profile: null, plan: null, activities: [], chat: [], settings: { chatHistory: null, deleted: [] }, updatedAt: 0 });
+const blank = () => ({ v: 1, profile: null, plan: null, activities: [], races: [], chat: [], settings: { chatHistory: null, deleted: [] }, updatedAt: 0 });
 const clean = o => JSON.parse(JSON.stringify(o, (k, v) => (typeof v === 'number' && !isFinite(v) ? null : v)));
 let S = blank();
 const ui = { view: 'inicio', wizard: null, step: 0, reg: null, actId: null, period: 84, confirmFn: null };
@@ -124,7 +124,7 @@ const Store = {
   key() { return KEY + (Supa.cfg && Supa.ses ? ':' + Supa.ses.uid : ''); },
   loadLocal() { try { const t = localStorage.getItem(this.key()); if (t) { const o = JSON.parse(t); if (o && o.v === 1) { const b = Object.assign(blank(), o); b.settings = Object.assign(blank().settings, o.settings || {}); return b; } } } catch (e) { this.localOk = false; } return null; },
   saveLocal() { try { localStorage.setItem(this.key(), JSON.stringify(S)); this.localOk = true; } catch (e) { this.localOk = false; } },
-  mainBody() { return clean({ profile: S.profile, plan: S.plan, settings: S.settings, chat: S.chat.slice(-60), updatedAt: S.updatedAt }); },
+  mainBody() { return clean({ profile: S.profile, plan: S.plan, races: S.races || [], settings: S.settings, chat: S.chat.slice(-60), updatedAt: S.updatedAt }); },
   enqueue(fn) { this.q = this.q.then(fn).then(() => { this.err = false; status(); }, e => { this.err = true; status(); if (Supa.cfg && e && (e.status === 401 || e.status === 403)) Acc.recheck(); }); },
   bury(ids) { S.settings.deleted = (S.settings.deleted || []).concat(ids).slice(-300); },
   save(ch) {
@@ -160,7 +160,7 @@ const Store = {
     const cIds = new Set(cActs.map(a => a.id)), lOnly = S.activities.filter(a => !cIds.has(a.id) && !dead.has(a.id));
     this.cloud = true;
     if (d && (d.updatedAt || 0) >= (S.updatedAt || 0)) {
-      S = Object.assign(blank(), { profile: d.profile || null, plan: d.plan || null, settings: Object.assign(blank().settings, d.settings || {}), chat: d.chat || [], updatedAt: d.updatedAt || 0, activities: cActs.filter(a => !dead.has(a.id)).concat(lOnly) });
+      S = Object.assign(blank(), { profile: d.profile || null, plan: d.plan || null, races: d.races || [], settings: Object.assign(blank().settings, d.settings || {}), chat: d.chat || [], updatedAt: d.updatedAt || 0, activities: cActs.filter(a => !dead.has(a.id)).concat(lOnly) });
       lOnly.forEach(a => { const b = clean(a); this.enqueue(() => this.acts.doc(b.id).set(b)); });
     } else if (d || S.profile || S.activities.length) {
       const lIds = new Set(S.activities.map(a => a.id));
@@ -227,10 +227,27 @@ const inp = (id, val, attrs) => '<input id="' + id + '" value="' + esc(val == nu
 const sel = (id, list, val, attrs) => '<select id="' + id + '" ' + (attrs || '') + '>' + opts(list, val) + '</select>';
 const chk = (id, label, on, attrs) => '<label class="check" for="' + id + '"><input type="checkbox" id="' + id + '"' + (on ? ' checked' : '') + ' ' + (attrs || '') + '>' + label + '</label>';
 const ul = a => '<ul class="plain">' + a.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul>';
+const STR_OPTS = [['0', 'Não faço']].concat([1, 2, 3, 4, 5, 6, 7].map(n => [String(n), n + (n > 1 ? ' vezes' : ' vez') + ' por semana']));
 const KIND = { leve: 'Leve', qualidade: 'Intensidade', longo: 'Longa', prova: 'Prova', outro: 'Livre' };
 const DISCLAIMER = '<p class="small muted">Este aplicativo dá orientação geral de treino. Não substitui avaliação médica, treinador presencial nem profissional de saúde.</p>';
 const sortActs = () => S.activities.slice().sort((a, b) => (a.date + (a.time || '')).localeCompare(b.date + (b.time || '')));
 const paceA = a => C.paceOf(a.movingSec || a.durSec, a.distKm);
+const raceById = id => (S.races || []).find(r => r.id === id) || null;
+const upcomingRaces = () => (S.races || []).filter(r => !r.activityId && r.date >= today()).sort((a, b) => a.date.localeCompare(b.date));
+function raceHtml(r, open) {
+  const goal = C.parseDur(r.goal), gp = goal > 0 ? goal / r.distKm : NaN, done = !!r.activityId;
+  return '<details class="sess k-prova' + (done ? ' done' : '') + '"' + (open ? ' open' : '') + '><summary>' + dateBlock(r.date) +
+    '<span class="tt"><strong>Prova: ' + esc(r.name) + '</strong><span class="meta">' + C.fmtKm(r.distKm) + ' km' + (goal > 0 ? ' · meta ' + esc(r.goal) : '') + '</span></span>' +
+    (done ? '<span class="pill feito">' + ic(I.check) + 'Feita</span>' : '<span class="chev">' + ic(I.chev) + '</span>') + '</summary><div class="body">' +
+    (done ? '<div class="row"><button type="button" data-act="open-act" data-id="' + r.activityId + '">Ver análise</button></div>' :
+      '<ol class="lane"><li><span class="lb">Véspera</span><span>Descanso ou trote curto e solto. Use tênis e roupa que você já usou em treino.</span></li>' +
+      '<li><span class="lb">Aquecimento</span><span>10 a 15 min de trote leve e 3 acelerações curtas.</span></li>' +
+      '<li><span class="lb">Prova</span><span>' + (isFinite(gp) ? 'Ritmo da meta: ' + C.fmtPace(gp) + ' min/km. ' : '') + 'Nos primeiros 1 a 2 km, corra 5 a 10 s/km mais devagar que o ritmo-alvo; acelere só no final.</span></li>' +
+      '<li><span class="lb">Depois</span><span>2 ou 3 dias leves ou de descanso antes do próximo treino forte.</span></li></ol>' +
+      '<div class="row"><button type="button" class="primary" data-act="reg-race" data-id="' + r.id + '">Registrar a prova</button><button type="button" data-act="del-race" data-id="' + r.id + '">Remover prova</button></div>') +
+    '</div></details>';
+}
+function applyRaces() { upcomingRaces().forEach(r => C.applyRace(S.plan, r, S.profile)); }
 const sessById = id => C.allSessions(S.plan).find(s => s.id === id) || null;
 
 /* ---------- gráficos (SVG, uma série, escala única) ---------- */
@@ -296,7 +313,7 @@ function weekStrip() {
   const t = today(), ws = C.mondayOf(t), all = C.allSessions(S.plan);
   let h = '<div class="week" role="list" aria-label="Sua semana">';
   for (let i = 0; i < 7; i++) {
-    const d = C.addDays(ws, i), s = all.find(x => x.date === d && x.status !== 'pulado'), did = S.activities.some(a => a.date === d) || (s && s.status === 'feito');
+    const d = C.addDays(ws, i), rc = (S.races || []).find(r => r.date === d), s = rc ? { kind: 'prova', title: 'Prova: ' + rc.name } : all.find(x => x.date === d && x.status !== 'pulado' && x.status !== 'prova'), did = S.activities.some(a => a.date === d) || (s && s.status === 'feito');
     h += '<div role="listitem" class="wd' + (s ? ' k-' + s.kind : '') + (d === t ? ' today' : '') + (d < t ? ' past' : '') + (did ? ' did' : '') + '" aria-label="' + C.DOW_LONG[i] + ', ' + (did ? 'treino feito' : s ? s.title : 'sem treino') + '"><span class="l">' + C.DOW[i] + '</span><span class="n num">' + C.fromYmd(d).getDate() + '</span><span class="m">' + (did ? ic(I.check) : s ? '<span class="dot"></span>' : '') + '</span></div>';
   }
   return h + '</div>';
@@ -305,7 +322,7 @@ function vInicio() {
   if (!S.profile) return '<section class="hero"><span class="eyebrow" style="color:var(--board-muted)">Treinador virtual</span><h1>Um plano para você sair do mesmo ritmo</h1><p>Monto suas semanas, analiso cada treino que você enviar do relógio e digo como fazer o próximo.</p><button type="button" class="primary" data-act="wizard">Começar a entrevista</button></section>' +
     '<section class="panel"><h3>Como funciona</h3><ol class="lane k-outro"><li><span class="lb">Entrevista</span><span>Poucas perguntas sobre sua corrida e sua rotina. Dá para pular o que não quiser informar.</span></li><li><span class="lb">Plano</span><span>Quatro semanas com distância, ritmo e esforço de cada sessão.</span></li><li><span class="lb">Registro</span><span>Depois de correr, envie o arquivo TCX ou GPX do relógio e conte como se sentiu.</span></li><li><span class="lb">Análise</span><span>Vejo o que foi bem, o que ajustar e oriento o treino seguinte.</span></li></ol></section>' +
     '<p class="small muted">Sou um assistente virtual baseado em princípios gerais de treinamento de corrida. Não sou um treinador humano nem represento qualquer treinador ou assessoria.</p>' + DISCLAIMER;
-  const t = today(), n = C.nextSession(S.plan, t), acts = sortActs(), ws = C.mondayOf(t), we = C.addDays(ws, 7);
+  const t = today(), n = C.nextSession(S.plan, t), acts = sortActs(), ws = C.mondayOf(t), we = C.addDays(ws, 7), nr = upcomingRaces()[0], raceFirst = nr && (!n || nr.date <= n.date);
   const wkActs = acts.filter(a => a.date >= ws && a.date < we), wkSess = C.allSessions(S.plan).filter(s => s.date >= ws && s.date < we);
   let h = '<div class="stack tight"><span class="eyebrow">' + C.fmtDate(t) + '</span><h1>' + (n && n.date === t ? 'Hoje tem treino' : n ? 'Próximo treino ' + (C.daysBetween(t, n.date) === 1 ? 'amanhã' : C.DOW_LONG[C.weekdayIdx(n.date)]) : 'Sem treino pendente') + '</h1></div>' + weekStrip();
   const pend = pending(), idle = idleDays();
@@ -314,7 +331,9 @@ function vInicio() {
   if (S.plan && S.plan.paused) h += '<div class="note warn"><strong>Plano pausado</strong>Retome quando estiver pronto. A volta começa com uma semana leve.<div class="row"><button type="button" data-act="resume">Retomar plano</button></div></div>';
   else if (C.planEnded(S.plan, t) && idle >= 14) { /* o aviso de recomeço acima já cobre este caso */ }
   else if (C.planEnded(S.plan, t)) { const rv = C.blockReview(S, t); h += '<div class="note good"><strong>Bloco de 4 semanas concluído</strong>' + esc(rv.why) + '<div class="row"><button type="button" class="primary" data-act="new-block">Gerar próximo bloco</button></div></div>'; }
+  else if (raceFirst) h += raceHtml(nr, true);
   else if (n) h += sessHtml(n, true);
+  if (nr && !raceFirst && C.daysBetween(t, nr.date) <= 45) h += '<p class="note">Prova ' + esc(nr.name) + ' em ' + C.daysBetween(t, nr.date) + ' dias (' + C.fmtDate(nr.date) + ').</p>';
   h += '<section class="stack"><h3>Esta semana</h3><div class="stats"><div><span class="k">Distância</span><span class="v num">' + C.fmt1(wkActs.reduce((s, a) => s + a.distKm, 0)) + '<span class="unit">km</span></span></div>' +
     '<div><span class="k">Treinos registrados</span><span class="v num">' + wkActs.length + '</span></div>' +
     '<div><span class="k">Sessões do plano</span><span class="v num">' + wkSess.filter(s => s.status === 'feito').length + ' de ' + wkSess.length + '</span></div></div></section>';
@@ -338,11 +357,21 @@ function vPlano() {
   if (C.planEnded(p, t)) { const rv = C.blockReview(S, t); h += '<div class="note ' + (rv.returning ? 'warn' : 'good') + '"><strong>Bloco concluído: ' + rv.done + ' de ' + rv.total + ' sessões feitas</strong>' + esc(rv.why) + '<div class="row">' + (rv.returning ? '<button type="button" class="primary" data-go="recomecar">Recomeçar com nova entrevista</button><button type="button" data-act="new-block">Gerar bloco de retorno</button>' : '<button type="button" class="primary" data-act="new-block">Gerar próximo bloco</button>') + '</div></div>'; }
   const hid = p.hidden || [], tips = p.notes.map((n, i) => ({ k: 'n' + i, t: n, warn: p.conservative && i === 0 })).concat(p.strength ? [{ k: 'str', t: p.strength }] : []);
   h += '<div class="stack">' + tips.filter(x => x.warn || !hid.includes(x.k)).map(x => '<div class="note' + (x.warn ? ' warn' : '') + ' dis"><p>' + esc(x.t) + '</p>' + (x.warn ? '' : '<button type="button" class="x" data-act="hide-note" data-id="' + x.k + '" aria-label="Ocultar este aviso" title="Ocultar">' + ic(I.x) + '</button>') + '</div>').join('') + '</div>';
+  const up = upcomingRaces();
+  h += '<section class="stack"><h3>Provas</h3>' + (up.length ? up.map(r => '<div class="row" style="justify-content:space-between"><span>' + C.fmtDate(r.date) + ' · <strong>' + esc(r.name) + '</strong> · ' + C.fmtKm(r.distKm) + ' km</span><button type="button" class="link" data-act="del-race" data-id="' + r.id + '">Remover</button></div>').join('') :
+    '<p class="small muted">Vai correr uma prova? Adicione aqui: o treino daquele dia sai do plano e os treinos fortes perto dela viram leves.</p>') +
+    '<details class="sess plain"><summary><strong>Adicionar prova</strong><span class="chev">' + ic(I.chev) + '</span></summary><form id="race" class="body" novalidate><div class="grid2">' +
+    fld('r-name', 'Nome da prova', inp('r-name', '', 'placeholder="ex.: Corrida de São Carlos"')) + fld('r-date', 'Data', inp('r-date', '', 'type="date" min="' + t + '"')) +
+    fld('r-dist', 'Distância', inp('r-dist', '', 'inputmode="decimal" placeholder="5"'), '(km)') + fld('r-goal', 'Meta de tempo', inp('r-goal', '', 'placeholder="ex.: 30:00"'), '(opcional)') + '</div>' +
+    '<p id="r-err" class="note crit" hidden></p><div class="row"><button type="submit" class="primary">Adicionar prova</button></div></form></details></section>';
   p.weeks.forEach(w => {
-    h += '<section class="stack"><div class="stack tight"><h3>Semana ' + w.n + ' · ' + C.fmtDM(w.start) + ' a ' + C.fmtDM(C.addDays(w.start, 6)) + '</h3><p class="small">' + esc(w.focus) + '</p></div>' +
-      (w.sessions.length ? w.sessions.slice().sort((a, b) => a.date.localeCompare(b.date)).map(s => sessHtml(s, false)).join('') : '<p class="small muted">Sem sessões restantes nesta semana.</p>') + '</section>';
+    const we = C.addDays(w.start, 6), items = w.sessions.filter(s => s.status !== 'prova').map(s => ({ d: s.date, h: sessHtml(s, false) }))
+      .concat((S.races || []).filter(r => r.date >= w.start && r.date <= we).map(r => ({ d: r.date, h: raceHtml(r, false) }))).sort((a, b) => a.d.localeCompare(b.d));
+    h += '<section class="stack"><div class="stack tight"><h3>Semana ' + w.n + ' · ' + C.fmtDM(w.start) + ' a ' + C.fmtDM(we) + '</h3><p class="small">' + esc(w.focus) + '</p></div>' +
+      (items.length ? items.map(x => x.h).join('') : '<p class="small muted">Sem sessões restantes nesta semana.</p>') + '</section>';
   });
-  h += '<section class="panel"><h2>Ajustar o plano</h2><p class="small muted">O plano é uma sugestão. Mude os dias, troque por versões leves ou pause quando houver dor, doença, viagem ou cansaço. Treino perdido não precisa ser reposto.</p><div class="row">' +
+  h += '<section class="panel"><h2>Ajustar o plano</h2><p class="small muted">O plano é uma sugestão. Mude os dias, troque por versões leves ou pause quando houver dor, doença, viagem ou cansaço. Treino perdido não precisa ser reposto.</p>' +
+    fld('pl-str', 'Fortalecimento por semana', '<select id="pl-str">' + opts(STR_OPTS, String(Number(S.profile && S.profile.strength) || 0)) + '</select>') + '<div class="row">' +
     (p.paused ? '' : '<button type="button" data-act="pause">Pausar plano</button>') + '<button type="button" data-go="recomecar">Recomeçar depois de uma pausa</button><button type="button" data-act="regen">Refazer plano a partir de hoje</button><button type="button" data-act="wizard">Rever minhas respostas</button>' + (tips.some(x => !x.warn && hid.includes(x.k)) ? '<button type="button" data-act="show-notes">Mostrar avisos ocultos</button>' : '') + '</div></section>';
   return h + DISCLAIMER;
 }
@@ -370,7 +399,7 @@ function wizardStep() {
     fld('p-terr', 'Onde costuma correr?', ps('p-terr', 'terrain', [['', 'Varia'], ['asfalto', 'Rua ou asfalto'], ['parque', 'Parque ou terra'], ['esteira', 'Esteira'], ['pista', 'Pista']])) +
     fld('p-presc', 'Como prefere os treinos?', ps('p-presc', 'prescription', [['distancia', 'Por distância (km e metros)'], ['tempo', 'Por tempo (minutos)']])) +
     fld('p-maxwd', 'Tempo máximo em dia de semana', pf('p-maxwd', 'maxWeekday', 'inputmode="numeric" placeholder="ex.: 40"'), '(min, com aquecimento; opcional)') +
-    fld('p-str', 'Fortalecimento por semana', ps('p-str', 'strength', [['0', 'Não quero incluir agora'], ['1', '1 vez'], ['2', '2 vezes']])) + '</div>';
+    fld('p-str', 'Fortalecimento por semana', ps('p-str', 'strength', STR_OPTS)) + '</div>';
   if (s === 3) b = '<p class="note">Estas respostas são opcionais. Elas servem só para deixar o plano mais prudente quando necessário e ficam guardadas apenas nos seus dados.</p><div class="grid2">' +
     fld('p-age', 'Faixa etária', ps('p-age', 'age', [['', 'Prefiro não dizer'], ['<30', 'Até 29'], ['30-39', '30 a 39'], ['40-49', '40 a 49'], ['50-59', '50 a 59'], ['60+', '60 ou mais']])) +
     fld('p-pain', 'Tem dor ou lesão agora?', ps('p-pain', 'pain', [['nao', 'Não'], ['sim', 'Sim']])) +
@@ -420,7 +449,7 @@ function vPerfil() {
     '<div class="row"><button type="button" data-act="export">Baixar backup</button><button type="button" data-act="export-copy">Copiar backup</button><label class="btn" for="bk-file" style="flex-direction:row">Restaurar backup</label><input type="file" id="bk-file" hidden></div>' +
     '<textarea id="bk-text" readonly hidden aria-label="Backup em texto"></textarea>' +
     '<div class="row"><button type="button" class="danger" data-act="wipe">Apagar todos os meus dados</button></div></section>';
-  return h + DISCLAIMER + '<p class="small muted">Versão 17</p>';
+  return h + DISCLAIMER + '<p class="small muted">Versão 18</p>';
 }
 
 /* ---------- Registrar ---------- */
@@ -435,8 +464,15 @@ function vRegistrar() {
       '<p class="small muted">Treinos importados em lista entram sem as respostas de como você se sentiu, então a análise deles é limitada.</p><div class="row">' + (m.activities.length ? '<button type="button" class="primary" data-act="save-multi">Salvar ' + m.activities.length + ' treino(s)</button>' : '') + '<button type="button" data-act="reg-reset">Cancelar</button></div></div>';
   }
   const ref = im && im.date ? im.date : t;
-  const cands = C.allSessions(S.plan).filter(s => s.status === 'pendente' && Math.abs(C.daysBetween(s.date, ref)) <= 4).sort((a, b) => Math.abs(C.daysBetween(a.date, ref)) - Math.abs(C.daysBetween(b.date, ref)));
-  const sid = r.sessionId || (cands[0] && cands[0].date === ref ? cands[0].id : ''), ss = sessById(sid);
+  const near = d => Math.abs(C.daysBetween(d, ref)) <= 4, byNear = (a, b) => Math.abs(C.daysBetween(a.date, ref)) - Math.abs(C.daysBetween(b.date, ref));
+  const cands = C.allSessions(S.plan).filter(s => s.status === 'pendente' && near(s.date)).sort(byNear), rcands = (S.races || []).filter(x => !x.activityId && near(x.date)).sort(byNear);
+  if (r.raceId && !rcands.some(x => x.id === r.raceId) && raceById(r.raceId)) rcands.unshift(raceById(r.raceId));
+  const pick = r.link || (r.sessionId ? 's:' + r.sessionId : r.raceId ? 'r:' + r.raceId : !cands.length && !rcands.length ? 'x' : ''), ss = pick[0] === 's' ? sessById(pick.slice(2)) : null;
+  const radio = (val, label) => '<label class="check" for="lk-' + val.replace(':', '-') + '"><input type="radio" name="f-link" id="lk-' + val.replace(':', '-') + '" value="' + val + '"' + (pick === val ? ' checked' : '') + '><span>' + label + '</span></label>';
+  const linkHtml = '<fieldset class="stack tight" id="f-linkset"><legend style="font-size:14px">Este treino é…</legend>' +
+    cands.map(x => radio('s:' + x.id, '<strong>Sessão do plano</strong> <span class="muted">' + C.fmtDate(x.date) + ' · ' + esc(x.title) + '</span>')).join('') +
+    rcands.map(x => radio('r:' + x.id, '<strong>Prova</strong> <span class="muted">' + C.fmtDate(x.date) + ' · ' + esc(x.name) + '</span>')).join('') +
+    radio('x', '<strong>Treino extra, fora do plano</strong> <span class="muted">a sessão prevista continua pendente</span>') + '</fieldset>';
   const v = { date: im ? im.date : t, time: im ? im.time : '', dist: im ? im.distKm.toFixed(2).replace('.', ',') : '', dur: im && isFinite(im.durSec) ? C.fmtDur(im.durSec) : '', hr: im && im.hrAvg || '', hrx: im && im.hrMax || '' };
   let h = '<h1>Registrar treino</h1>';
   h += '<section class="panel"><h2>Importar do relógio</h2>' +
@@ -450,8 +486,8 @@ function vRegistrar() {
     fld('f-dist', 'Distância', inp('f-dist', v.dist, 'inputmode="decimal" placeholder="5,00"'), '(km)') + fld('f-dur', 'Tempo de corrida', inp('f-dur', v.dur, 'placeholder="32:30"'), '(min:seg)') +
     fld('f-hr', 'FC média', inp('f-hr', v.hr, 'inputmode="numeric"'), '(bpm)') + fld('f-hrx', 'FC máxima', inp('f-hrx', v.hrx, 'inputmode="numeric"'), '(bpm)') + '</div>' +
     '<p class="small">Ritmo calculado (duração ÷ distância): <output id="f-pace" class="num">–</output></p><div class="grid2">' +
-    fld('f-sess', 'Sessão do plano', '<select id="f-sess"><option value="">Treino livre, fora do plano</option>' + opts(cands.map(s => [s.id, C.fmtDate(s.date) + ' · ' + s.title]), sid) + '</select>') +
-    fld('f-type', 'Tipo de treino', sel('f-type', [['leve', 'Corrida leve'], ['longo', 'Corrida longa'], ['qualidade', 'Intensidade (tiros, fartlek, limiar)'], ['prova', 'Prova ou teste'], ['outro', 'Outro']], ss ? ss.kind : 'leve')) +
+    '</div>' + linkHtml + '<div class="grid2">' +
+    fld('f-type', 'Tipo de treino', sel('f-type', [['leve', 'Corrida leve'], ['longo', 'Corrida longa'], ['qualidade', 'Intensidade (tiros, fartlek, limiar)'], ['prova', 'Prova ou teste'], ['outro', 'Outro']], ss ? ss.kind : pick[0] === 'r' ? 'prova' : 'leve')) +
     fld('f-terr', 'Terreno', sel('f-terr', [['', 'Não informar'], ['asfalto', 'Rua ou asfalto'], ['parque', 'Parque ou terra'], ['esteira', 'Esteira'], ['pista', 'Pista']], S.profile && S.profile.terrain || '')) + '</div>' +
     (im && im.splits.length ? '<h3>Parciais do arquivo</h3>' + splitsTable(im.splits)
       : fld('f-splits', 'Parciais por km', '<textarea id="f-splits" placeholder="6:25&#10;6:31&#10;6:40"></textarea>', '(opcional; uma por linha, em min:seg)')) +
@@ -483,8 +519,11 @@ function splitsTable(sp) {
 }
 function readForm() {
   const g = id => { const e = $('#' + id); return e ? e.value.trim() : ''; }, n = id => { const x = C.parseNum(g(id)); return isFinite(x) ? x : null; }, im = ui.reg && ui.reg.imp;
-  const a = { date: g('f-date'), time: g('f-time'), distKm: C.parseNum(g('f-dist')), durSec: C.parseDur(g('f-dur')), hrAvg: n('f-hr'), hrMax: n('f-hrx'), type: g('f-type'), terrain: g('f-terr'), notes: g('f-notes'), sessionId: g('f-sess') || null, source: im ? im.format.toLowerCase() : 'manual' };
+  const a = { date: g('f-date'), time: g('f-time'), distKm: C.parseNum(g('f-dist')), durSec: C.parseDur(g('f-dur')), hrAvg: n('f-hr'), hrMax: n('f-hrx'), type: g('f-type'), terrain: g('f-terr'), notes: g('f-notes'), sessionId: null, source: im ? im.format.toLowerCase() : 'manual' };
   const v = C.validate(a); a.splits = []; a.movingSec = a.durSec; a.pausedSec = 0;
+  const lk = $('input[name=f-link]:checked'), lv = lk ? lk.value : '';
+  if (!lv) v.errors.push('Diga se este treino é a sessão do plano, uma prova ou um treino extra.');
+  else if (lv[0] === 's') a.sessionId = lv.slice(2); else if (lv[0] === 'r') a.raceId = lv.slice(2); else a.extra = true;
   if (im) {
     const same = Math.abs(a.distKm - im.distKm) < 0.011 && Math.abs(a.durSec - im.durSec) < 1.5;
     if (same) { a.splits = im.splits; a.movingSec = im.movingSec; a.pausedSec = im.pausedSec; }
@@ -507,8 +546,9 @@ function readFeedback(a) {
 function addActivity(a) {
   a.id = 'a' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); a.createdAt = Date.now();
   S.activities.push(a);
-  const s = a.sessionId && sessById(a.sessionId);
+  const s = a.sessionId && sessById(a.sessionId), rc = a.raceId && raceById(a.raceId);
   if (s) { s.status = 'feito'; s.activityId = a.id; }
+  if (rc) rc.activityId = a.id;
   Store.save({ act: a });
   return a;
 }
@@ -517,7 +557,7 @@ function addActivity(a) {
 function vTreino() {
   const a = S.activities.find(x => x.id === ui.actId);
   if (!a) return '<h1>Análise</h1><p class="note">Treino não encontrado.</p>';
-  const s = a.sessionId ? sessById(a.sessionId) : null, r = C.analyze(a, { profile: S.profile, session: s, activities: S.profile && S.profile.since && a.date >= S.profile.since ? actsSince() : S.activities }), nx = C.nextAdvice(a, r, S, today());
+  const s = a.sessionId ? sessById(a.sessionId) : null, race = a.raceId ? raceById(a.raceId) : null, r = C.analyze(a, { profile: S.profile, session: s, race, activities: S.profile && S.profile.since && a.date >= S.profile.since ? actsSince() : S.activities }), nx = C.nextAdvice(a, r, S, today());
   const icon = { good: ic(I.check), att: ic(I.alert), nxt: ic(I.next) };
   const sec = (cls, title, items) => (items.length ? '<section class="panel sec ' + cls + '"><h3>' + (icon[cls] || '') + title + '</h3>' + ul(items) + '</section>' : '');
   const tl = C.TYPE_LABEL[a.type] || 'corrida';
@@ -533,6 +573,11 @@ function vTreino() {
   h += sec('', 'Perguntas para completar a análise', r.questions);
   if (r.limits.length) h += '<section class="stack"><h3>Limites desta análise</h3><div class="small muted">' + ul(r.limits) + '</div></section>';
   if (a.notes) h += '<p class="small muted">Sua observação: ' + esc(a.notes) + '</p>';
+  const linkOpts = C.allSessions(S.plan).filter(x => x.status === 'pendente' && Math.abs(C.daysBetween(x.date, a.date)) <= 4).map(x => ['s:' + x.id, 'Sessão de ' + C.fmtDate(x.date) + ': ' + x.title])
+    .concat((S.races || []).filter(x => !x.activityId && Math.abs(C.daysBetween(x.date, a.date)) <= 4).map(x => ['r:' + x.id, 'Prova ' + x.name + ' (' + C.fmtDate(x.date) + ')']));
+  h += '<section class="panel"><h3>Vínculo com o plano</h3>' + (s ? '<p>Registrado como a sessão <strong>' + esc(s.title) + '</strong> de ' + C.fmtDate(s.date) + '.</p><div class="row"><button type="button" data-act="unlink" data-id="' + a.id + '">Tratar como treino extra</button></div><p class="small muted">A sessão volta a ficar pendente no plano.</p>'
+    : race ? '<p>Registrado como a prova <strong>' + esc(race.name) + '</strong>.</p><div class="row"><button type="button" data-act="unlink" data-id="' + a.id + '">Tratar como treino extra</button></div>'
+    : '<p>Treino extra, fora do plano. Nenhuma sessão foi marcada como feita.</p>' + (linkOpts.length ? '<div class="row" style="align-items:flex-end">' + fld('lnk-sel', 'Era, na verdade', '<select id="lnk-sel">' + opts(linkOpts) + '</select>') + '<button type="button" data-act="link" data-id="' + a.id + '">Vincular</button></div>' : '')) + '</section>';
   h += '<details class="sess plain"><summary><strong>Corrigir distância e tempo</strong><span class="chev">' + ic(I.chev) + '</span></summary><div class="body"><p class="small muted">Use os valores que o relógio mostra. Eles passam a valer para o ritmo, a análise e os gráficos.</p><div class="grid2">' +
     fld('e-dist', 'Distância', inp('e-dist', a.distKm.toFixed(2).replace('.', ','), 'inputmode="decimal"'), '(km)') + fld('e-dur', 'Tempo de corrida', inp('e-dur', C.fmtDur(a.durSec)), '(min:seg)') + '</div><p id="e-err" class="note crit" hidden></p><div class="row"><button type="button" class="primary" data-act="edit-act" data-id="' + a.id + '">Salvar correção</button></div></div></details>';
   h += '<div class="row"><button type="button" data-go="evolucao">Ver evolução</button><button type="button" class="danger" data-act="del-act" data-id="' + a.id + '">Excluir este treino</button></div>';
@@ -680,7 +725,7 @@ function startWizard(restart) {
   if (restart) ['best5k', 'best5kDate', 'calib', 'runsPerWeek'].forEach(k => { delete ui.wizard[k]; });
   ui.step = 0; go('perfil');
 }
-function makePlan(o) { S.plan = C.buildPlan(S.profile, today(), o); Store.save(); }
+function makePlan(o) { S.plan = C.buildPlan(S.profile, today(), o); applyRaces(); Store.save(); }
 function backupText() { return JSON.stringify(Object.assign({ app: 'treinador-corrida' }, clean(S)), null, 1); }
 function fail(el, list) { el.innerHTML = list.length > 1 ? ul(list) : esc(list[0]); el.hidden = false; el.scrollIntoView({ block: 'nearest' }); }
 
@@ -715,6 +760,24 @@ async function onClick(e) {
   if (act === 'wz-back') { wzCollect(); ui.step--; return render(); }
   if (act === 'wz-cancel') { const back = ui.restart ? 'recomecar' : S.profile ? 'perfil' : 'inicio'; ui.wizard = null; ui.restart = null; return go(back); }
   if (act === 'reg-sess') { ui.reg = { sessionId: id }; return go('registrar'); }
+  if (act === 'reg-race') { ui.reg = { raceId: id }; return go('registrar'); }
+  if (act === 'del-race') { const rc = raceById(id); return confirmBox('Remover a prova ' + (rc ? rc.name : '') + '? Os treinos do plano que mudaram por causa dela voltam ao normal.', 'Remover prova', () => {
+    C.unapplyRace(S.plan, id, S.profile); S.races = S.races.filter(x => x.id !== id);
+    S.activities.forEach(a => { if (a.raceId === id) { a.raceId = null; a.extra = true; Store.save({ act: a }); } });
+    Store.save(); toast('Prova removida'); render(); }); }
+  if (act === 'unlink' || act === 'link') {
+    const a = S.activities.find(x => x.id === id); if (!a) return;
+    const old = a.sessionId && sessById(a.sessionId), orc = a.raceId && raceById(a.raceId);
+    if (old && old.activityId === a.id) { old.status = 'pendente'; old.activityId = null; }
+    if (orc && orc.activityId === a.id) orc.activityId = null;
+    a.sessionId = null; a.raceId = null; a.extra = true;
+    if (act === 'link') {
+      const v = $('#lnk-sel').value, s2 = v[0] === 's' ? sessById(v.slice(2)) : null, r2 = v[0] === 'r' ? raceById(v.slice(2)) : null;
+      if (s2) { s2.status = 'feito'; s2.activityId = a.id; a.sessionId = s2.id; a.extra = false; a.type = s2.kind; }
+      if (r2) { r2.activityId = a.id; a.raceId = r2.id; a.extra = false; a.type = 'prova'; }
+    }
+    Store.save({ act: a }); toast(act === 'link' ? 'Treino vinculado ao plano' : 'Agora é um treino extra; a sessão voltou a ficar pendente'); return render();
+  }
   if (act === 'lighten' && s) { C.lighten(s, S.profile); Store.save(); toast('Sessão trocada pela versão leve'); return render(); }
   if (act === 'hide-note') { S.plan.hidden = (S.plan.hidden || []).concat(id); Store.save(); return render(); }
   if (act === 'show-notes') { S.plan.hidden = []; Store.save(); return render(); }
@@ -739,6 +802,7 @@ async function onClick(e) {
   if (act === 'save-multi') { const n = ui.reg.multi.activities.length; ui.reg.multi.activities.forEach(a => addActivity(Object.assign({ type: 'outro', splits: [], movingSec: a.durSec, pausedSec: 0, sessionId: null }, a))); ui.reg = null; toast(n + ' treino(s) salvos. Veja a calibração de ritmos abaixo.'); return go('perfil'); }
   if (act === 'del-act') return confirmBox('Excluir este treino? A ação não pode ser desfeita.', 'Excluir treino', () => {
     S.activities = S.activities.filter(a => a.id !== id); C.allSessions(S.plan).forEach(x => { if (x.activityId === id) { x.activityId = null; x.status = 'pendente'; } });
+    (S.races || []).forEach(x => { if (x.activityId === id) x.activityId = null; });
     Store.save({ del: id }); toast('Treino excluído'); go('evolucao');
   });
   if (act === 'edit-act') {
@@ -767,6 +831,17 @@ document.addEventListener('submit', e => {
   e.preventDefault();
   if (e.target.id === 'login') return busy(async () => { const f = loginFields(); if (!f) return; if (!f.pw) return loginMsg('Informe a senha.', 'crit'); await Supa.signIn(f.email, f.pw); await enter(); });
   if (e.target.id === 'newpw') return busy(async () => { const pw = $('#np-pw').value; if (pw.length < 8) return loginMsg('A senha precisa ter pelo menos 8 caracteres.', 'crit'); await Supa.setPassword(pw); await enter(); });
+  if (e.target.id === 'race') {
+    const g = k => $('#' + k).value.trim(), name = g('r-name') || 'Prova', date = g('r-date'), dist = C.parseNum(g('r-dist')), goal = g('r-goal'), errs = [];
+    if (!C.parseDate(date)) errs.push('Informe a data da prova.'); else if (date < today()) errs.push('A data da prova já passou. Para uma prova que você já correu, registre o treino e escolha o tipo "Prova ou teste".');
+    if (!(dist > 0 && dist <= 100)) errs.push('Informe a distância em km (ex.: 5, 10 ou 21,1).');
+    if (goal && !(C.parseDur(goal) > 0 && goal.includes(':'))) errs.push('Escreva a meta como min:seg ou h:min:seg (ex.: 30:00 ou 1:05:00).');
+    else if (goal && dist > 0 && (C.parseDur(goal) / dist < 150 || C.parseDur(goal) / dist > 900)) errs.push('A meta dá um ritmo fora do esperado. Confira o tempo e a distância.');
+    if (errs.length) return fail($('#r-err'), errs);
+    const rc = { id: 'r' + Date.now().toString(36), name, date: C.parseDate(date).ymd, distKm: dist, goal: goal || '', activityId: null };
+    S.races = (S.races || []).concat(rc); const n = S.plan ? C.applyRace(S.plan, rc, S.profile) : 0; Store.save();
+    toast(n ? 'Prova adicionada. ' + n + ' treino(s) do plano foram ajustados.' : 'Prova adicionada'); return render();
+  }
   if (e.target.id === 'chat') { const i = $('#chat-in'), q = i.value; i.value = ''; return ask(q); }
   if (e.target.id === 'wz') {
     wzCollect(); const w = ui.wizard, er = $('#wz-err'), errs = [];
@@ -795,7 +870,8 @@ document.addEventListener('change', async e => {
   const el = e.target;
   if (el.id === 'f-pain') return togglePain();
   if (el.dataset.admdate) { try { await Acc.set(el.dataset.admdate, { valido_ate: el.value || null }); toast(el.value ? 'Validade salva' : 'Sem prazo de validade'); } catch (x) { toast('Erro: ' + x.message); } return loadAdmin(); }
-  if (el.id === 'f-sess') { const s = sessById(el.value); if (s) $('#f-type').value = s.kind; return; }
+  if (el.name === 'f-link') { if (ui.reg) ui.reg.link = el.value; const s = el.value[0] === 's' ? sessById(el.value.slice(2)) : null; $('#f-type').value = s ? s.kind : el.value[0] === 'r' ? 'prova' : $('#f-type').value; return; }
+  if (el.id === 'pl-str') { const n = Number(el.value) || 0; S.profile.strength = String(n); if (S.plan) S.plan.strength = C.strengthText(n); if (S.plan && S.plan.hidden) S.plan.hidden = S.plan.hidden.filter(k => k !== 'str'); Store.save(); toast(n ? 'Fortalecimento: ' + n + '× por semana' : 'Fortalecimento retirado do plano'); return render(); }
   if (el.dataset.move && el.value) {
     const s = sessById(el.dataset.move), others = C.allSessions(S.plan).filter(x => x.id !== s.id && x.status === 'pendente' && x.kind !== 'leve');
     s.date = el.value; Store.save();

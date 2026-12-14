@@ -76,7 +76,7 @@ fs.writeFileSync(path.join(tmp, 'treino.gpx'), gpx);
   await page.waitForSelector('.note.good');
   ok('prévia da importação', (await page.inputValue('#f-dist')).startsWith('5,0') && (await page.textContent('#f-pace')).includes('6:3'));
   await page.screenshot({ path: path.join(tmp, 'registrar.png'), fullPage: true });
-  await page.click('[data-act=reg-next]');
+  await page.check('input[name=f-link] >> nth=0'); await page.click('[data-act=reg-next]');
   await page.fill('#f-rpe', '8'); await page.selectOption('#f-pain', 'sim'); await page.fill('#f-pwhere', 'panturrilha'); await page.check('#f-cond0');
   await page.click('#f button[type=submit]');
   const rep = await page.textContent('#view');
@@ -89,7 +89,7 @@ fs.writeFileSync(path.join(tmp, 'treino.gpx'), gpx);
   for (let i = 0; i < 4; i++) {
     await page.click('nav [data-go=registrar]');
     await page.fill('#f-date', '2026-11-0' + (2 + i * 2)); await page.fill('#f-dist', '5'); await page.fill('#f-dur', ['33:20', '32:55', '32:20', '31:50'][i]);
-    await page.click('[data-act=reg-next]'); await page.fill('#f-rpe', '4'); await page.click('#f button[type=submit]');
+    await page.check('#lk-x'); await page.click('[data-act=reg-next]'); await page.fill('#f-rpe', '4'); await page.click('#f button[type=submit]');
   }
   await page.click('nav [data-go=evolucao]');
   const ev = await page.textContent('#view');

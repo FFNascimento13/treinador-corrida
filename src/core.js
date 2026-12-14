@@ -486,9 +486,38 @@ C.buildPlan = function (p, today, opts) {
   if (z) notes.push('Os ritmos são estimativas com base ' + z.basis + '. Calor, subidas, vento, sono e cansaço mudam o esforço: na dúvida, siga a sensação, não o relógio.');
   else notes.push('Sem um ritmo de referência, o plano usa só o esforço percebido (1 a 10).');
   if (isFinite(cap)) notes.push('Treinos de segunda a sexta limitados a ' + cap + ' min no total, com aquecimento e desaquecimento incluídos.');
-  const st = Number(p.strength) || 0;
+  const st = clamp(Math.round(Number(p.strength) || 0), 0, 7);
   return { createdAt: today, start, base, returning: !!opts.returning, weeks, notes, conservative: cons, paused: false, pausedAt: null,
-    strength: st ? 'Fortalecimento geral ' + st + '× por semana (20 min): agachamento, avanço, elevação de panturrilha, ponte de glúteo e prancha. Prefira dias sem treino forte.' : null };
+    strength: C.strengthText(st) };
+};
+C.strengthText = n => {
+  n = clamp(Math.round(Number(n) || 0), 0, 7);
+  if (!n) return null;
+  return 'Fortalecimento ' + n + '× por semana: agachamento, avanço, elevação de panturrilha, ponte de glúteo e prancha.' +
+    (n >= 4 ? ' Com ' + n + ' sessões, alterne os grupos musculares e deixe as mais pesadas longe dos treinos de intensidade e da corrida longa.' : ' Prefira dias sem treino forte.');
+};
+// Prova marcada pela pessoa: o treino do dia sai do plano e os treinos fortes perto dela viram leves.
+C.applyRace = function (plan, race, p) {
+  let changed = 0;
+  C.allSessions(plan).forEach(s => {
+    if (s.status !== 'pendente') return;
+    const d = C.daysBetween(s.date, race.date);
+    if (d === 0) { s.status = 'prova'; s.byRace = race.id; changed++; return; }
+    if (s.kind !== 'leve' && d >= -2 && d <= 2 && !s.lightened) {
+      C.lighten(s, p); s.byRace = race.id; changed++;
+      if (d > 0) Object.assign(s, { title: 'Corrida leve antes da prova', goal: 'Chegar descansada à prova: treino curto e solto, sem forçar.' });
+      else Object.assign(s, { title: 'Corrida leve de recuperação', goal: 'Recuperar da prova. O treino forte volta depois de 2 ou 3 dias leves.' });
+    }
+  });
+  return changed;
+};
+C.unapplyRace = function (plan, raceId, p) {
+  C.allSessions(plan).forEach(s => {
+    if (s.byRace !== raceId) return;
+    if (s.status === 'prova') s.status = 'pendente';
+    else if (s.lightened && s.status === 'pendente') C.restore(s, plan, p);
+    delete s.byRace;
+  });
 };
 C.allSessions = plan => (plan ? plan.weeks.flatMap(w => w.sessions) : []);
 C.nextSession = (plan, today) => C.allSessions(plan).filter(s => s.status === 'pendente' && s.date >= today).sort((a, b) => a.date.localeCompare(b.date))[0] || null;
@@ -548,6 +577,17 @@ C.analyze = function (a, ctx) {
     if (rep) r.attention.push('É o ' + (rep + 1) + 'º relato de dor no mesmo local em 4 semanas. Dor que se repete merece avaliação de um profissional de saúde.');
   } else if (pn && pn.has === false) r.good.push('Treino sem dor.');
   // comparação com o planejado
+  const race = ctx.race;
+  if (race) {
+    r.plan.push('Prova: ' + race.name + ', ' + C.fmtKm(race.distKm) + ' km. Este treino não conta como sessão do plano.');
+    const goal = C.parseDur(race.goal);
+    if (goal > 0) {
+      const gp = goal / race.distKm, diff = Math.round(pace - gp);
+      if (diff <= 0) r.good.push('Meta cumprida: ritmo de ' + C.fmtPace(pace) + ' min/km, ' + (diff < 0 ? Math.abs(diff) + ' s/km mais rápido que' : 'igual a') + ' o ritmo da meta (' + C.fmtPace(gp) + ').');
+      else r.plan.push('Ritmo ' + diff + ' s/km mais lento que o da meta (' + C.fmtPace(gp) + ' min/km). Calor, percurso e largada lotada pesam muito em prova; olhe as parciais antes de concluir algo.');
+    }
+    r.next.push('Depois da prova, faça 2 ou 3 dias leves ou de descanso antes do próximo treino forte.');
+  } else if (!s && a.extra) r.plan.push('Treino extra, fora do plano: não substituiu nenhuma sessão, e o plano segue como estava.');
   if (s) {
     r.plan.push('Sessão prevista: ' + s.title + ' (esforço ' + s.rpe + (s.pace ? ', ritmo estimado ' + s.pace : '') + ').');
     const dm = a.durSec / 60;
@@ -639,7 +679,7 @@ C.nextAdvice = function (a, r, st, today) {
 };
 C.planEnded = (plan, today) => !!plan && today > C.addDays(plan.weeks[plan.weeks.length - 1].start, 6);
 C.blockReview = function (st, today) {
-  const ss = C.allSessions(st.plan).filter(s => s.date < today), done = ss.filter(s => s.status === 'feito').length;
+  const ss = C.allSessions(st.plan).filter(s => s.date < today && s.status !== 'prova'), done = ss.filter(s => s.status === 'feito').length;
   const pain = (st.activities || []).filter(a => a.date >= st.plan.start && a.pain && a.pain.has).length, rate = ss.length ? done / ss.length : 0;
   let add = 0, why;
   if (pain >= 2) { add = -5; why = 'Houve ' + pain + ' relatos de dor neste bloco, então o próximo começa um pouco mais leve.'; }

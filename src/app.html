@@ -62,7 +62,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 a{color:var(--accent)}
 label{display:flex;flex-direction:column;gap:5px;font-size:14px;font-weight:600;min-width:0}
 label .hint{font-weight:400;color:var(--muted)}
-input,select,textarea{font:inherit;font-weight:400;color:var(--ink);background:var(--raised);border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-height:46px;width:100%;max-width:100%}
+input,select,textarea{font:inherit;font-size:16px;font-weight:400;color:var(--ink);background:var(--raised);border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-height:46px;width:100%;max-width:100%}
 input[type=checkbox],input[type=radio]{width:20px;height:20px;min-height:0;padding:0;accent-color:var(--accent);flex:none}
 input[type=range]{padding:0;border:0;background:none;accent-color:var(--accent)}
 label.check{flex-direction:row;align-items:center;gap:10px;font-weight:400;min-height:36px}
@@ -70,7 +70,7 @@ label.check{flex-direction:row;align-items:center;gap:10px;font-weight:400;min-h
 fieldset{border:0;padding:0;margin:0;display:flex;flex-direction:column;gap:14px;min-width:0}
 legend{font-weight:700;font-size:18px;padding:0;margin-bottom:6px}
 .scale{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);font-weight:400}
-.days{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+.days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
 .days label{align-items:center;font-weight:600;font-size:13px;border:1px solid var(--line);border-radius:10px;padding:10px 0;background:var(--raised);cursor:pointer}
 .days label:has(input:checked){background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
 .days input,.vh{position:absolute;opacity:0;width:1px;height:1px;min-height:0;padding:0}
