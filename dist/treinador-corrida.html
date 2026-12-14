@@ -684,7 +684,7 @@ C.buildPlan = function (p, today, opts) {
   const notes = [];
   if (cons) notes.push(p.pain === 'sim' ? 'Você relatou dor ou lesão atual, então o plano tem apenas corridas leves. Antes de voltar a treinos fortes, vale uma avaliação com profissional de saúde.'
     : p.health === 'sim' ? 'Você informou uma condição de saúde. O plano ficou conservador; converse com seu médico antes de incluir treinos intensos.'
-    : opts.returning ? 'Plano de retorno após a pausa: a primeira semana tem só corridas leves.'
+    : opts.returning ? 'Plano de retorno depois de uma pausa: 4 semanas só com corridas leves, com acelerações curtas a partir da terceira semana. Os treinos de intensidade voltam no bloco seguinte.'
     : 'Como você corre há pouco tempo, o plano prioriza consistência em ritmo leve.');
   if (z) notes.push('Os ritmos são estimativas com base ' + z.basis + '. Calor, subidas, vento, sono e cansaço mudam o esforço: na dúvida, siga a sensação, não o relógio.');
   else notes.push('Sem um ritmo de referência, o plano usa só o esforço percebido (1 a 10).');
@@ -849,6 +849,8 @@ C.blockReview = function (st, today) {
   else if (rate >= 0.75) { add = 5; why = 'Você cumpriu ' + Math.round(rate * 100) + '% das sessões sem dor repetida: o próximo bloco aumenta 5 min nas corridas.'; }
   else if (rate < 0.5) why = 'Você cumpriu ' + Math.round(rate * 100) + '% das sessões. O próximo bloco repete a mesma carga para consolidar antes de subir.';
   else why = 'Você cumpriu ' + Math.round(rate * 100) + '% das sessões. O próximo bloco mantém a carga.';
+  const dates = (st.activities || []).map(a => a.date).sort(), last = dates[dates.length - 1] || st.plan.start, idle = C.daysBetween(last, today);
+  if (idle >= 14) return { rate, done, total: ss.length, pain, idle, returning: true, add: -5, why: 'Faz ' + idle + ' dias sem treino registrado. Depois de uma pausa, o próximo bloco precisa ser de retorno, só com corridas leves e carga menor. Se a sua rotina ou o seu condicionamento mudaram, prefira recomeçar com uma nova entrevista.', base: clamp((st.plan.base || 30) - 5, 20, 75) };
   return { rate, done, total: ss.length, pain, add, why, base: clamp((st.plan.base || 30) + add, 20, 75) };
 };
 
@@ -1007,7 +1009,11 @@ const blank = () => ({ v: 1, profile: null, plan: null, activities: [], chat: []
 const clean = o => JSON.parse(JSON.stringify(o, (k, v) => (typeof v === 'number' && !isFinite(v) ? null : v)));
 let S = blank();
 const ui = { view: 'inicio', wizard: null, step: 0, reg: null, actId: null, period: 84, confirmFn: null };
-const VIEWS = ['inicio', 'plano', 'registrar', 'evolucao', 'conversar', 'perfil', 'treino'];
+const VIEWS = ['inicio', 'plano', 'registrar', 'evolucao', 'conversar', 'perfil', 'treino', 'recomecar'];
+// depois de um recomeço, ritmos, tendências e comparações usam só os treinos a partir daquela data
+const actsSince = () => (S.profile && S.profile.since ? S.activities.filter(a => a.date >= S.profile.since) : S.activities);
+// dias desde o último sinal de atividade: treino registrado, plano novo ou recomeço
+const idleDays = () => { if (!S.profile) return 0; const d = S.activities.map(a => a.date).concat([S.profile.since, S.plan && S.plan.createdAt].filter(Boolean)).sort(), last = d[d.length - 1]; return last ? Math.max(0, C.daysBetween(last, today())) : 0; };
 
 /* ---------- login e nuvem (Supabase): só na versão publicada como site ---------- */
 function supaMsg(j, st) {
@@ -1088,14 +1094,27 @@ const Acc = {
       this.cur = r && r[0] ? r[0] : { liberado: false, admin: false, valido_ate: null };
     } catch (e) {
       if (e.status === 404) this.cur = { liberado: true, admin: false, valido_ate: null }; // projeto sem a trava instalada
-      else { this.err = e.message; if (!this.cur) throw e; return this.ok(); }
+      else { this.err = e.message; if (!this.cur) throw e; return this.ok(); } // sem conexão: vale o último resultado conhecido
     }
     this.err = null;
     try { localStorage.setItem(this.key(), JSON.stringify(this.cur)); } catch (e) {}
     return this.ok();
   },
+  // Reconfere o acesso com o app aberto: um bloqueio feito pela administradora vale sem a pessoa recarregar a página.
+  async recheck() {
+    if (!Supa.cfg || !Supa.ses || this.busy) return;
+    this.busy = true;
+    try {
+      const was = this.ok(), now = await this.check();
+      if (now !== was) { if (now) Store.init(); else { Store.cloud = false; ui.wizard = null; render(); } }
+    } catch (e) { /* sem conexão: tenta de novo na próxima vez */ } finally { this.busy = false; }
+  },
   list() { return Supa.rest('GET', 'tc_acesso?select=user_id,email,liberado,admin,valido_ate,criado_em&order=criado_em.desc&limit=1000', null, 'count=none'); },
-  set(id, body) { return Supa.rest('PATCH', 'tc_acesso?user_id=eq.' + id, body); }
+  async set(id, body) {
+    const r = await Supa.rest('PATCH', 'tc_acesso?user_id=eq.' + id, body, 'return=representation');
+    if (!r || !r.length) throw new Error('A alteração não foi salva no banco. Confira se você entrou com a conta administradora.');
+    return r;
+  }
 };
 
 /* ---------- armazenamento: aparelho + conta (claude.ai ou Supabase) ---------- */
@@ -1105,7 +1124,7 @@ const Store = {
   loadLocal() { try { const t = localStorage.getItem(this.key()); if (t) { const o = JSON.parse(t); if (o && o.v === 1) { const b = Object.assign(blank(), o); b.settings = Object.assign(blank().settings, o.settings || {}); return b; } } } catch (e) { this.localOk = false; } return null; },
   saveLocal() { try { localStorage.setItem(this.key(), JSON.stringify(S)); this.localOk = true; } catch (e) { this.localOk = false; } },
   mainBody() { return clean({ profile: S.profile, plan: S.plan, settings: S.settings, chat: S.chat.slice(-60), updatedAt: S.updatedAt }); },
-  enqueue(fn) { this.q = this.q.then(fn).then(() => { this.err = false; status(); }, () => { this.err = true; status(); }); },
+  enqueue(fn) { this.q = this.q.then(fn).then(() => { this.err = false; status(); }, e => { this.err = true; status(); if (Supa.cfg && e && (e.status === 401 || e.status === 403)) Acc.recheck(); }); },
   bury(ids) { S.settings.deleted = (S.settings.deleted || []).concat(ids).slice(-300); },
   save(ch) {
     S.updatedAt = Date.now();
@@ -1288,15 +1307,17 @@ function vInicio() {
   const t = today(), n = C.nextSession(S.plan, t), acts = sortActs(), ws = C.mondayOf(t), we = C.addDays(ws, 7);
   const wkActs = acts.filter(a => a.date >= ws && a.date < we), wkSess = C.allSessions(S.plan).filter(s => s.date >= ws && s.date < we);
   let h = '<div class="stack tight"><span class="eyebrow">' + C.fmtDate(t) + '</span><h1>' + (n && n.date === t ? 'Hoje tem treino' : n ? 'Próximo treino ' + (C.daysBetween(t, n.date) === 1 ? 'amanhã' : C.DOW_LONG[C.weekdayIdx(n.date)]) : 'Sem treino pendente') + '</h1></div>' + weekStrip();
-  const pend = pending();
+  const pend = pending(), idle = idleDays();
   if (pend.length) h += '<div class="note warn"><strong>' + pend.length + (pend.length > 1 ? ' pessoas pediram acesso' : ' pessoa pediu acesso') + '</strong>' + esc(pend.slice(0, 3).map(x => x.email).join(', ')) + (pend.length > 3 ? ' e mais ' + (pend.length - 3) : '') + '<div class="row"><button type="button" data-go="perfil">Ver e liberar</button></div></div>';
+  if (idle >= 14 && !(S.plan && S.plan.paused)) h += '<div class="note warn"><strong>Faz ' + idle + ' dias sem treino registrado</strong>Se você ficou parada por lesão, doença ou viagem, não siga de onde parou. Recomece com a entrevista atualizada e um plano de retorno, só com corridas leves nas primeiras semanas.<div class="row"><button type="button" class="primary" data-go="recomecar">Recomeçar</button></div></div>';
   if (S.plan && S.plan.paused) h += '<div class="note warn"><strong>Plano pausado</strong>Retome quando estiver pronto. A volta começa com uma semana leve.<div class="row"><button type="button" data-act="resume">Retomar plano</button></div></div>';
+  else if (C.planEnded(S.plan, t) && idle >= 14) { /* o aviso de recomeço acima já cobre este caso */ }
   else if (C.planEnded(S.plan, t)) { const rv = C.blockReview(S, t); h += '<div class="note good"><strong>Bloco de 4 semanas concluído</strong>' + esc(rv.why) + '<div class="row"><button type="button" class="primary" data-act="new-block">Gerar próximo bloco</button></div></div>'; }
   else if (n) h += sessHtml(n, true);
   h += '<section class="stack"><h3>Esta semana</h3><div class="stats"><div><span class="k">Distância</span><span class="v num">' + C.fmt1(wkActs.reduce((s, a) => s + a.distKm, 0)) + '<span class="unit">km</span></span></div>' +
     '<div><span class="k">Treinos registrados</span><span class="v num">' + wkActs.length + '</span></div>' +
     '<div><span class="k">Sessões do plano</span><span class="v num">' + wkSess.filter(s => s.status === 'feito').length + ' de ' + wkSess.length + '</span></div></div></section>';
-  const mono = C.monotony(acts), tr = C.trend(C.inPeriod(acts, t, 84));
+  const recent = actsSince().slice().sort((a, b) => (a.date + (a.time || '')).localeCompare(b.date + (b.time || ''))), mono = C.monotony(recent), tr = C.trend(C.inPeriod(recent, t, 84));
   if (mono || tr.ok) h += '<section class="panel"><h3>Leitura do treinador</h3>' + (mono ? '<p>' + esc(mono) + '</p>' : '') + (tr.ok ? '<p>' + esc(tr.text) + '</p>' : '') + '</section>';
   const last = acts[acts.length - 1];
   h += last ? '<section class="stack"><h3>Último treino</h3>' + actRow(last) + '</section>'
@@ -1313,7 +1334,7 @@ function vPlano() {
   const t = today(), p = S.plan;
   let h = '<h1>Plano de 4 semanas</h1>';
   if (p.paused) h += '<div class="note warn"><strong>Plano pausado desde ' + C.fmtDM(p.pausedAt) + '</strong>Ao retomar, as sessões são recalculadas a partir de hoje.<div class="row"><button type="button" data-act="resume">Retomar plano</button></div></div>';
-  if (C.planEnded(p, t)) { const rv = C.blockReview(S, t); h += '<div class="note good"><strong>Bloco concluído: ' + rv.done + ' de ' + rv.total + ' sessões feitas</strong>' + esc(rv.why) + '<div class="row"><button type="button" class="primary" data-act="new-block">Gerar próximo bloco</button></div></div>'; }
+  if (C.planEnded(p, t)) { const rv = C.blockReview(S, t); h += '<div class="note ' + (rv.returning ? 'warn' : 'good') + '"><strong>Bloco concluído: ' + rv.done + ' de ' + rv.total + ' sessões feitas</strong>' + esc(rv.why) + '<div class="row">' + (rv.returning ? '<button type="button" class="primary" data-go="recomecar">Recomeçar com nova entrevista</button><button type="button" data-act="new-block">Gerar bloco de retorno</button>' : '<button type="button" class="primary" data-act="new-block">Gerar próximo bloco</button>') + '</div></div>'; }
   const hid = p.hidden || [], tips = p.notes.map((n, i) => ({ k: 'n' + i, t: n, warn: p.conservative && i === 0 })).concat(p.strength ? [{ k: 'str', t: p.strength }] : []);
   h += '<div class="stack">' + tips.filter(x => x.warn || !hid.includes(x.k)).map(x => '<div class="note' + (x.warn ? ' warn' : '') + ' dis"><p>' + esc(x.t) + '</p>' + (x.warn ? '' : '<button type="button" class="x" data-act="hide-note" data-id="' + x.k + '" aria-label="Ocultar este aviso" title="Ocultar">' + ic(I.x) + '</button>') + '</div>').join('') + '</div>';
   p.weeks.forEach(w => {
@@ -1321,7 +1342,7 @@ function vPlano() {
       (w.sessions.length ? w.sessions.slice().sort((a, b) => a.date.localeCompare(b.date)).map(s => sessHtml(s, false)).join('') : '<p class="small muted">Sem sessões restantes nesta semana.</p>') + '</section>';
   });
   h += '<section class="panel"><h2>Ajustar o plano</h2><p class="small muted">O plano é uma sugestão. Mude os dias, troque por versões leves ou pause quando houver dor, doença, viagem ou cansaço. Treino perdido não precisa ser reposto.</p><div class="row">' +
-    (p.paused ? '' : '<button type="button" data-act="pause">Pausar plano</button>') + '<button type="button" data-act="regen">Refazer plano a partir de hoje</button><button type="button" data-act="wizard">Rever minhas respostas</button>' + (tips.some(x => !x.warn && hid.includes(x.k)) ? '<button type="button" data-act="show-notes">Mostrar avisos ocultos</button>' : '') + '</div></section>';
+    (p.paused ? '' : '<button type="button" data-act="pause">Pausar plano</button>') + '<button type="button" data-go="recomecar">Recomeçar depois de uma pausa</button><button type="button" data-act="regen">Refazer plano a partir de hoje</button><button type="button" data-act="wizard">Rever minhas respostas</button>' + (tips.some(x => !x.warn && hid.includes(x.k)) ? '<button type="button" data-act="show-notes">Mostrar avisos ocultos</button>' : '') + '</div></section>';
   return h + DISCLAIMER;
 }
 
@@ -1331,7 +1352,7 @@ function wiz(k) { return ui.wizard[k]; }
 function wizardStep() {
   const s = ui.step, pf = (id, k, attrs) => inp(id, wiz(k), 'data-p="' + k + '" ' + (attrs || '')), ps = (id, k, list) => sel(id, list, wiz(k), 'data-p="' + k + '"');
   let b = '';
-  if (s === 0) b = '<p class="small muted">' + (Store.guest ? 'Informe como você corre hoje. Se não souber algum valor, deixe em branco.' : 'Preenchi distância e ritmo com o que você me contou. Ajuste se precisar.') + '</p><div class="grid2">' +
+  if (s === 0) b = '<p class="small muted">' + (ui.restart ? 'Depois de uma pausa, informe o que você consegue correr hoje, não o que corria antes. Se ainda não sabe, deixe distância e ritmo em branco: o primeiro bloco usa só o esforço.' : Store.guest || !S.profile ? 'Informe como você corre hoje. Se não souber algum valor, deixe em branco.' : 'Ajuste o que tiver mudado.') + '</p><div class="grid2">' +
     fld('p-exp', 'Há quanto tempo corre?', ps('p-exp', 'experience', [['', 'Prefiro não dizer'], ['<3m', 'Menos de 3 meses'], ['3-12m', 'De 3 a 12 meses'], ['1-3a', 'De 1 a 3 anos'], ['>3a', 'Mais de 3 anos']])) +
     fld('p-rpw', 'Corridas por semana hoje', pf('p-rpw', 'runsPerWeek', 'inputmode="numeric" placeholder="ex.: 3"')) +
     fld('p-dist', 'Distância típica de um treino', pf('p-dist', 'typDist', 'inputmode="decimal"'), '(km)') +
@@ -1384,9 +1405,9 @@ function vPerfil() {
       '<div class="row"><button type="button" data-act="wizard">Editar respostas</button></div></section>';
   }
   if (p) {
-    const c = C.calibrate(S.activities, today());
+    const c = C.calibrate(actsSince(), today());
     h += '<section class="panel"><h2>Calibrar ritmos pelos meus treinos</h2>' + (c.ok
-      ? '<p class="small">Analisei ' + c.n + ' treinos de 3 km ou mais das últimas 12 semanas: do mais rápido (' + C.fmtPace(c.fastest) + ') ao mais lento (' + C.fmtPace(c.slowest) + '), com mediana de ' + C.fmtPace(c.med) + ' min/km.</p><p class="small">' + esc(c.text) + '</p>' +
+      ? '<p class="small">Analisei ' + c.n + ' treinos de 3 km ou mais ' + (p.since ? 'desde o seu recomeço em ' + C.fmtDM(p.since) : 'das últimas 12 semanas') + ': do mais rápido (' + C.fmtPace(c.fastest) + ') ao mais lento (' + C.fmtPace(c.slowest) + '), com mediana de ' + C.fmtPace(c.med) + ' min/km.</p><p class="small">' + esc(c.text) + '</p>' +
         '<dl class="steps"><dt>Leve</dt><dd class="num">' + C.fmtZone(c.zones.easy) + '</dd><dt>Limiar</dt><dd class="num">' + C.fmtZone(c.zones.tempo) + '</dd><dt>Intervalado</dt><dd class="num">' + C.fmtZone(c.zones.interval) + '</dd></dl>' +
         '<p class="small muted">A faixa leve fica de propósito mais lenta que o seu ritmo habitual. É uma estimativa: o esforço percebido continua valendo mais que o relógio.</p>'
       : '<p class="small muted">' + esc(c.text) + ' Em Registrar, selecione vários arquivos antigos de uma vez para importá-los.</p>') +
@@ -1398,7 +1419,7 @@ function vPerfil() {
     '<div class="row"><button type="button" data-act="export">Baixar backup</button><button type="button" data-act="export-copy">Copiar backup</button><label class="btn" for="bk-file" style="flex-direction:row">Restaurar backup</label><input type="file" id="bk-file" hidden></div>' +
     '<textarea id="bk-text" readonly hidden aria-label="Backup em texto"></textarea>' +
     '<div class="row"><button type="button" class="danger" data-act="wipe">Apagar todos os meus dados</button></div></section>';
-  return h + DISCLAIMER + '<p class="small muted">Versão 16</p>';
+  return h + DISCLAIMER + '<p class="small muted">Versão 17</p>';
 }
 
 /* ---------- Registrar ---------- */
@@ -1495,7 +1516,7 @@ function addActivity(a) {
 function vTreino() {
   const a = S.activities.find(x => x.id === ui.actId);
   if (!a) return '<h1>Análise</h1><p class="note">Treino não encontrado.</p>';
-  const s = a.sessionId ? sessById(a.sessionId) : null, r = C.analyze(a, { profile: S.profile, session: s, activities: S.activities }), nx = C.nextAdvice(a, r, S, today());
+  const s = a.sessionId ? sessById(a.sessionId) : null, r = C.analyze(a, { profile: S.profile, session: s, activities: S.profile && S.profile.since && a.date >= S.profile.since ? actsSince() : S.activities }), nx = C.nextAdvice(a, r, S, today());
   const icon = { good: ic(I.check), att: ic(I.alert), nxt: ic(I.next) };
   const sec = (cls, title, items) => (items.length ? '<section class="panel sec ' + cls + '"><h3>' + (icon[cls] || '') + title + '</h3>' + ul(items) + '</section>' : '');
   const tl = C.TYPE_LABEL[a.type] || 'corrida';
@@ -1527,8 +1548,8 @@ function vEvolucao() {
   h += '<div class="stats"><div><span class="k">Distância</span><span class="v num">' + C.fmt1(km) + '<span class="unit">km</span></span></div><div><span class="k">Treinos</span><span class="v num">' + acts.length + '</span></div>' +
     '<div><span class="k">Tempo correndo</span><span class="v num">' + C.fmtDur(acts.reduce((s, a) => s + a.durSec, 0)) + '</span></div><div><span class="k">Leves / fortes</span><span class="v num">' + (acts.length - hard) + ' / ' + hard + '</span></div>' +
     '<div><span class="k">Relatos de dor</span><span class="v num">' + pain + '</span></div><div><span class="k">Plano cumprido</span><span class="v num">' + (past.length ? done + ' de ' + past.length : '–') + '</span></div></div>';
-  const tr = C.trend(acts), mono = C.monotony(acts);
-  h += '<section class="panel"><h3>Tendência</h3><p class="' + (tr.ok ? '' : 'muted') + '">' + esc(tr.text) + '</p>' + (mono ? '<p>' + esc(mono) + '</p>' : '') +
+  const since = S.profile && S.profile.since, base = since ? acts.filter(a => a.date >= since) : acts, tr = C.trend(base), mono = C.monotony(base);
+  h += '<section class="panel"><h3>Tendência</h3>' + (since && base.length < acts.length ? '<p class="small muted">Desde o recomeço em ' + C.fmtDM(since) + ', a tendência considera só os treinos novos. Os anteriores continuam no gráfico e no histórico.</p>' : '') + '<p class="' + (tr.ok ? '' : 'muted') + '">' + esc(tr.text) + '</p>' + (mono ? '<p>' + esc(mono) + '</p>' : '') +
     (acts.length && hard / acts.length > 0.4 && acts.length >= 5 ? '<p>Mais de 40% dos treinos do período foram fortes. A referência usual é manter cerca de 80% leves.</p>' : '') + '</section>';
   const first = all[0].date, wn = ui.period ? ui.period / 7 : Math.min(26, Math.max(4, Math.ceil((C.daysBetween(C.mondayOf(first), t) + 1) / 7))), wk = C.weekly(all, t, wn);
   h += '<section class="panel"><h2>Distância por semana (km)</h2>' + barChart(wk.map(w => ({ label: C.fmtDM(w.start), value: Math.round(w.km * 10) / 10, tip: 'Semana de ' + C.fmtDM(w.start) + ': ' + C.fmt1(w.km) + ' km em ' + w.n + ' treino(s)' })), 'km', 'Distância semanal em quilômetros') +
@@ -1619,16 +1640,43 @@ function render() {
   document.body.classList.toggle('out', out || gate);
   if (out) { $('#view').innerHTML = vEntrar(); return status(); }
   if (gate) { $('#view').innerHTML = vAcesso(); return status(); }
-  const f = { inicio: vInicio, plano: vPlano, registrar: vRegistrar, evolucao: vEvolucao, conversar: vConversar, perfil: vPerfil, treino: vTreino }[ui.view] || vInicio;
+  const f = { inicio: vInicio, plano: vPlano, registrar: vRegistrar, evolucao: vEvolucao, conversar: vConversar, perfil: vPerfil, treino: vTreino, recomecar: vRecomecar }[ui.view] || vInicio;
   $('#view').innerHTML = f();
-  $$('nav.tabs button').forEach(b => { if (b.dataset.go === (ui.view === 'treino' ? 'evolucao' : ui.view)) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+  $$('nav.tabs button').forEach(b => { if (b.dataset.go === (ui.view === 'treino' ? 'evolucao' : ui.view === 'recomecar' ? 'plano' : ui.view)) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   if (ui.view === 'registrar') { updPace(); togglePain(); }
   badge(); status();
 }
 function updPace() { const o = $('#f-pace'); if (!o) return; const p = C.paceOf(C.parseDur($('#f-dur').value), C.parseNum($('#f-dist').value)); o.textContent = isFinite(p) ? C.fmtPace(p) + ' min/km (' + C.fmt1(3600 / p) + ' km/h)' : '–'; }
 function togglePain() { const b = $('#f-painbox'); if (b) b.hidden = $('#f-pain').value !== 'sim'; }
-function startWizard() {
+function vRecomecar() {
+  if (!S.profile) return '<h1>Recomeçar</h1><p class="note">Você ainda não fez a entrevista.</p><div class="row"><button type="button" class="primary" data-act="wizard">Começar a entrevista</button></div>';
+  const n = S.activities.length, idle = idleDays();
+  return '<div class="stack tight"><span class="eyebrow">Plano</span><h1>Recomeçar depois de uma pausa</h1></div>' +
+    '<p>Use quando ficou um tempo sem correr' + (idle >= 14 ? ' (seu último treino registrado foi há ' + idle + ' dias)' : '') + '. Você refaz a entrevista com a sua situação de agora e recebe um plano de retorno de 4 semanas, só com corridas leves. Os treinos de intensidade voltam no bloco seguinte.</p>' +
+    '<div class="note warn"><strong>Se a parada foi por lesão</strong>Volte só sem dor e, de preferência, com liberação de um profissional de saúde. Na entrevista, se ainda sentir dor, responda "Sim": assim os blocos seguintes também ficam só com corridas leves, até você mudar essa resposta.</div>' +
+    '<section class="panel"><h3>O que muda</h3><ul class="plain"><li>O plano atual é substituído pelo plano de retorno.</li><li>Os ritmos voltam a ser calculados pela entrevista. Depois de 3 treinos novos, você pode recalibrar em Perfil.</li><li>Tendências e comparações passam a considerar só os treinos a partir de hoje.</li></ul></section>' +
+    '<section class="panel"><h3>Seu histórico de treinos (' + n + ')</h3>' +
+    '<label class="check" for="rs-keep"><input type="radio" name="rs-hist" id="rs-keep" value="keep" checked><span><strong>Manter</strong> <span class="muted">e continuar vendo os treinos antigos em Evolução</span></span></label>' +
+    '<label class="check" for="rs-wipe"><input type="radio" name="rs-hist" id="rs-wipe" value="wipe"><span><strong>Apagar</strong> <span class="muted">todos os treinos registrados, sem como desfazer</span></span></label></section>' +
+    '<div class="row"><button type="button" class="primary" data-act="restart-go">Começar a entrevista</button><button type="button" data-go="plano">Cancelar</button></div>' +
+    '<p class="small muted">Nada é alterado até você terminar a entrevista.</p>';
+}
+function finishRestart(w) {
+  const wipe = ui.restart.wipe, t = today();
+  S.profile = clean(w); delete S.profile.calib; S.profile.since = t;
+  if (wipe) {
+    const ids = S.activities.map(a => a.id);
+    S.activities = []; Store.bury(ids);
+    if (Store.cloud) ids.forEach(id => Store.enqueue(() => Store.acts.doc(id).delete()));
+  }
+  ui.restart = null; ui.wizard = null;
+  makePlan({ returning: true });
+  toast('Plano de retorno criado'); go('plano');
+}
+function startWizard(restart) {
+  ui.restart = restart || null;
   ui.wizard = Object.assign(Store.guest ? { goal: '5k', pain: 'nao', health: 'nao', strength: '0', prescription: 'distancia', days: [] } : { typDist: '5', typPace: '6:30', watch: 'Amazfit Active 2', goal: '5k', pain: 'nao', health: 'nao', strength: '0', prescription: 'distancia', days: [] }, clean(S.profile || {}));
+  if (restart) ['best5k', 'best5kDate', 'calib', 'runsPerWeek'].forEach(k => { delete ui.wizard[k]; });
   ui.step = 0; go('perfil');
 }
 function makePlan(o) { S.plan = C.buildPlan(S.profile, today(), o); Store.save(); }
@@ -1658,13 +1706,18 @@ async function onClick(e) {
     Acc.cur = null; ui.adm = null; Supa.signOut(); S = blank(); Store.cloud = false; Store.err = false; ui.wizard = null; render(); window.scrollTo(0, 0);
   });
   if (act === 'wizard') return startWizard();
+  if (act === 'restart-go') {
+    const wipe = !!($('#rs-wipe') && $('#rs-wipe').checked);
+    if (wipe) return confirmBox('Apagar os ' + S.activities.length + ' treinos registrados quando você terminar a entrevista? Isso não pode ser desfeito.', 'Apagar e recomeçar', () => startWizard({ wipe: true }));
+    return startWizard({ wipe: false });
+  }
   if (act === 'wz-back') { wzCollect(); ui.step--; return render(); }
-  if (act === 'wz-cancel') { ui.wizard = null; return go(S.profile ? 'perfil' : 'inicio'); }
+  if (act === 'wz-cancel') { const back = ui.restart ? 'recomecar' : S.profile ? 'perfil' : 'inicio'; ui.wizard = null; ui.restart = null; return go(back); }
   if (act === 'reg-sess') { ui.reg = { sessionId: id }; return go('registrar'); }
   if (act === 'lighten' && s) { C.lighten(s, S.profile); Store.save(); toast('Sessão trocada pela versão leve'); return render(); }
   if (act === 'hide-note') { S.plan.hidden = (S.plan.hidden || []).concat(id); Store.save(); return render(); }
   if (act === 'show-notes') { S.plan.hidden = []; Store.save(); return render(); }
-  if (act === 'calib-on') { const c = C.calibrate(S.activities, today()); if (c.ok) { S.profile.calib = c.calib; C.applyZones(S.plan, S.profile); Store.save(); toast('Ritmos atualizados no plano'); } return render(); }
+  if (act === 'calib-on') { const c = C.calibrate(actsSince(), today()); if (c.ok) { S.profile.calib = c.calib; C.applyZones(S.plan, S.profile); Store.save(); toast('Ritmos atualizados no plano'); } return render(); }
   if (act === 'calib-off') { delete S.profile.calib; C.applyZones(S.plan, S.profile); Store.save(); toast('Ritmos voltaram aos da entrevista'); return render(); }
   if (act === 'restore' && s) { let done = false; try { done = C.restore(s, S.plan, S.profile); } catch (x) { toast('Erro ao restaurar: ' + (x && x.message)); return; } if (done) Store.save(); toast(done ? 'Treino original restaurado' : 'Não consegui recuperar o original. Use "Refazer plano" em Plano.'); return render(); }
   if (act === 'skip' && s) { s.status = 'pulado'; Store.save(); toast('Sessão marcada como pulada. Não precisa repor.'); return render(); }
@@ -1673,7 +1726,7 @@ async function onClick(e) {
   if (act === 'pause') { S.plan.paused = true; S.plan.pausedAt = today(); Store.save(); toast('Plano pausado'); return render(); }
   if (act === 'resume') { const long = C.daysBetween(S.plan.pausedAt || today(), today()) >= 10; makePlan({ returning: long, base: S.plan.base }); toast(long ? 'Plano retomado com uma semana leve' : 'Plano retomado'); return render(); }
   if (act === 'regen') return confirmBox('Refazer o plano a partir de hoje? As sessões pendentes atuais serão substituídas. Seus treinos registrados continuam salvos.', 'Refazer plano', () => { makePlan(); toast('Plano refeito'); render(); });
-  if (act === 'new-block') { const rv = C.blockReview(S, today()); makePlan({ base: rv.base }); toast('Novo bloco de 4 semanas criado'); return go('plano'); }
+  if (act === 'new-block') { const rv = C.blockReview(S, today()); makePlan({ base: rv.base, returning: !!rv.returning }); toast(rv.returning ? 'Bloco de retorno criado' : 'Novo bloco de 4 semanas criado'); return go('plano'); }
   if (act === 'reg-reset') { ui.reg = null; return render(); }
   if (act === 'reg-next') {
     const { v } = readForm(), er = $('#f-err');
@@ -1722,6 +1775,7 @@ document.addEventListener('submit', e => {
     if (ui.step === 3 && w.hrMax && !(C.parseNum(w.hrMax) >= 120 && C.parseNum(w.hrMax) <= 230)) errs.push('A FC máxima deve ficar entre 120 e 230 bpm. Deixe em branco se não souber.');
     if (errs.length) return fail(er, errs);
     if (ui.step < WSTEPS.length - 1) { ui.step++; render(); window.scrollTo(0, 0); return; }
+    if (ui.restart) return finishRestart(w);
     S.profile = clean(w); ui.wizard = null; makePlan(); toast('Plano criado'); return go('plano');
   }
   if (e.target.id === 'f') {
@@ -1793,8 +1847,18 @@ Supa.load(); if (Supa.cfg && Supa.ses) Acc.load();
   Store.init();
 })();
 // ao voltar para o app ou recuperar a conexão, busca o que mudou em outros aparelhos (sem atrapalhar um formulário aberto)
-function resync() { if (!Supa.cfg || !Supa.ses || document.hidden) return; if (Acc.cur && Acc.cur.admin && !ui.wizard && ui.view !== 'registrar') loadAdmin(); if (!Store.cloud) return void Store.init(); if (ui.wizard || ui.view === 'registrar' || Date.now() - (Store.synced || 0) < 30000) return; Store.q = Store.q.then(() => Store.sync()).then(() => { Store.err = false; status(); }, () => { Store.err = true; status(); }); }
+function resync() {
+  if (!Supa.cfg || !Supa.ses || document.hidden) return;
+  if (!Store.cloud) return void Store.init(); // a inicialização já confere o acesso
+  Acc.recheck().then(() => {
+    if (!Acc.ok()) return;
+    if (Acc.cur.admin && !ui.wizard && ui.view !== 'registrar') loadAdmin();
+    if (ui.wizard || ui.view === 'registrar' || Date.now() - (Store.synced || 0) < 30000) return;
+    Store.q = Store.q.then(() => Store.sync()).then(() => { Store.err = false; status(); }, () => { Store.err = true; status(); });
+  });
+}
 document.addEventListener('visibilitychange', resync); window.addEventListener('online', resync);
+setInterval(() => { if (!document.hidden && Store.cloud) Acc.recheck(); }, 60000);
 window.__app = { get state() { return S; }, Store, Supa, go };
 })();
 

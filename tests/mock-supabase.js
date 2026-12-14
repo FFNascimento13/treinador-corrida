@@ -20,7 +20,7 @@ module.exports = function start(port, opts) {
         if (name === 'tc_acesso') {
           const f = (u.searchParams.get('user_id') || '').replace('eq.', ''), adm = !!acc(uid).admin, vis = t.filter(r => (adm || r.user_id === uid) && (!f || r.user_id === f));
           if (req.method === 'GET') return send(200, vis);
-          if (req.method === 'PATCH') { if (adm) vis.forEach(r => Object.assign(r, body)); return send(204); }
+          if (req.method === 'PATCH') { if (adm) vis.forEach(r => Object.assign(r, body)); return /representation/.test(req.headers.prefer || '') ? send(200, adm ? vis : []) : send(204); }
           return send(403, { message: 'row-level security' });
         }
         if (!allowed(uid)) return req.method === 'GET' ? send(200, []) : req.method === 'DELETE' ? send(204) : send(403, { message: 'new row violates row-level security policy' });

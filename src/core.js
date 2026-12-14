@@ -481,7 +481,7 @@ C.buildPlan = function (p, today, opts) {
   const notes = [];
   if (cons) notes.push(p.pain === 'sim' ? 'Você relatou dor ou lesão atual, então o plano tem apenas corridas leves. Antes de voltar a treinos fortes, vale uma avaliação com profissional de saúde.'
     : p.health === 'sim' ? 'Você informou uma condição de saúde. O plano ficou conservador; converse com seu médico antes de incluir treinos intensos.'
-    : opts.returning ? 'Plano de retorno após a pausa: a primeira semana tem só corridas leves.'
+    : opts.returning ? 'Plano de retorno depois de uma pausa: 4 semanas só com corridas leves, com acelerações curtas a partir da terceira semana. Os treinos de intensidade voltam no bloco seguinte.'
     : 'Como você corre há pouco tempo, o plano prioriza consistência em ritmo leve.');
   if (z) notes.push('Os ritmos são estimativas com base ' + z.basis + '. Calor, subidas, vento, sono e cansaço mudam o esforço: na dúvida, siga a sensação, não o relógio.');
   else notes.push('Sem um ritmo de referência, o plano usa só o esforço percebido (1 a 10).');
@@ -646,6 +646,8 @@ C.blockReview = function (st, today) {
   else if (rate >= 0.75) { add = 5; why = 'Você cumpriu ' + Math.round(rate * 100) + '% das sessões sem dor repetida: o próximo bloco aumenta 5 min nas corridas.'; }
   else if (rate < 0.5) why = 'Você cumpriu ' + Math.round(rate * 100) + '% das sessões. O próximo bloco repete a mesma carga para consolidar antes de subir.';
   else why = 'Você cumpriu ' + Math.round(rate * 100) + '% das sessões. O próximo bloco mantém a carga.';
+  const dates = (st.activities || []).map(a => a.date).sort(), last = dates[dates.length - 1] || st.plan.start, idle = C.daysBetween(last, today);
+  if (idle >= 14) return { rate, done, total: ss.length, pain, idle, returning: true, add: -5, why: 'Faz ' + idle + ' dias sem treino registrado. Depois de uma pausa, o próximo bloco precisa ser de retorno, só com corridas leves e carga menor. Se a sua rotina ou o seu condicionamento mudaram, prefira recomeçar com uma nova entrevista.', base: clamp((st.plan.base || 30) - 5, 20, 75) };
   return { rate, done, total: ss.length, pain, add, why, base: clamp((st.plan.base || 30) + add, 20, 75) };
 };
 
